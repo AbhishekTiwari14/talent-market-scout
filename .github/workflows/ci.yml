@@ -1,0 +1,33 @@
+name: offline-ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Python 3.12
+        run: uv python install 3.12
+      - name: Sync locked development environment
+        run: uv sync --locked
+      - name: Run offline checks
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy src
+          uv run pytest -q
+          uv run scout --help
+          uv run scout config-check
+        env:
+          ADZUNA_APP_ID: ci-placeholder
+          ADZUNA_APP_KEY: ci-placeholder
+          GOOGLE_API_KEY: ci-placeholder
