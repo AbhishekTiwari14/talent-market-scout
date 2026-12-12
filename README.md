@@ -67,8 +67,8 @@ uv run scout inspect "<thread-id>"
 uv run scout plan "<thread-id>"
 ```
 
-The first command calls Gemini to select the tool arguments and permits one Adzuna HTTP
-attempt for this run. Start and resume use Gemini for intake and stop at the validated
+The first command permits one Adzuna HTTP attempt. Gemini selects the tool arguments and
+analyses the unique postings on that page. Start and resume stop at the validated
 plan. Summary, inspect, and plan read the local checkpoint without provider calls.
 Repeating search on a completed thread displays the saved summary. Interrupted searches
 can have spent quota, so Scout requires a fresh run to try again.
@@ -80,14 +80,56 @@ the same query. Set the HTTP budget to fit the provider quota before invoking a 
 A region is sent through the Adzuna region hierarchy, while nationwide search omits
 the location filter. Scope and explicit date limits are kept through broadening.
 
-Sufficiency counts unique postings with provisional title and scope evidence. Uncertain
-postings are kept separately. The summary reports query totals individually, successful
-sample counts, and incomplete coverage when a later page or query fails. The checkpoint
-also contains posting snippets and attribution fields, so keep the database local.
+Sufficiency counts unique postings with validated semantic role, location, and mandatory
+constraint evidence. Matching state metadata leaves a city-specific location uncertain.
+An extraction failure below the target ends the search with partial coverage and preserves
+successful results. Query totals remain attached to their individual queries.
+
+Each new posting ID is sent to a LangGraph worker in a batch of up to 20. The JSON
+prompt, including instructions, is capped at 24,000 UTF-8 bytes. Live analysis defaults
+to one concurrent batch and supports `--analysis-concurrency 2`. The search command's
+`--analysis-budget` caps Gemini extraction calls, including one targeted repair per
+batch, separately from tool selection and the Adzuna HTTP budget. Later duplicate
+postings retain provenance and provider pay observations. A change to their text or
+location is flagged while the original analysis source stays available for inspection.
+
+## Analyse saved postings
+
+Run the same analysis nodes against a completed search checkpoint. The source is opened
+read-only, including earlier P3 checkpoints. This command has no jobs provider and
+writes a new analysis thread to a separate checkpoint. It sends only the selected
+posting snippets and role constraints to Gemini. Set an explicit Gemini budget
+of up to 12 requests. `--indices` selects zero-based positions in the saved posting
+order. Omit it to analyse the complete saved set.
+
+```powershell
+uv run scout analyse --source runs/search.sqlite --thread-id "<search-thread-id>" --indices 0 2 4 --live --gemini-budget 2 --output runs/analysis.sqlite
+uv run scout analysis-summary "<analysis-thread-id>" --db runs/analysis.sqlite --calls
+uv run scout evidence "<analysis-thread-id>" --db runs/analysis.sqlite
+uv run scout evidence "<analysis-thread-id>" --db runs/analysis.sqlite --id "<posting-id>"
+```
+
+The last three commands work offline and also accept a completed P4 search thread and
+its database. The summary reports coverage, unresolved rows, geographic uncertainty,
+and observed skill and pay evidence. `--calls` shows validation, latency, and token usage
+when provided. The evidence view requires selecting IDs to display spans and salary
+observations. Currency and pay period are recorded only when supported by the salary
+quote. Provider numbers and prediction flags remain separate. Keep checkpoints private
+because they contain posting snippets and intake details. Job data originate from
+[The Adzuna API](https://www.adzuna.co.uk/).
+
+Use the synthetic path to verify the compiled graph without provider access.
+
+```powershell
+uv run scout analyse --synthetic 201 --output runs/analysis-smoke.sqlite
+uv run scout evidence "<analysis-thread-id>" --db runs/analysis-smoke.sqlite --id synthetic:0200
+```
 
 ## Graph
 
-The generated Mermaid diagram uses dashed edges for routing decisions.
+The generated Mermaid diagram uses dashed edges for routing decisions. Each Send from
+`prepare_analysis` launches an `analyse_batch` worker. The keyed reducer collects
+their writes before `validate_analysis` checks cumulative coverage.
 
 ```mermaid
 ---
@@ -111,14 +153,19 @@ graph TD;
 	next_page(next_page)
 	broaden(broaden)
 	summarize_search(summarize_search)
+	prepare_analysis(prepare_analysis)
+	analyse_batch(analyse_batch)
+	validate_analysis(validate_analysis)
 	__end__([<p>__end__</p>]):::last
 	__start__ -.-> intake;
+	__start__ -.-> prepare_analysis;
 	__start__ -.-> prepare_search;
+	analyse_batch --> validate_analysis;
 	await_answer --> merge_answer;
 	broaden --> choose_tool;
 	choose_tool -.-> fetch_page;
 	choose_tool -.-> summarize_search;
-	deduplicate --> evaluate_relevance;
+	deduplicate --> prepare_analysis;
 	evaluate_relevance -.-> broaden;
 	evaluate_relevance -.-> next_page;
 	evaluate_relevance -.-> summarize_search;
@@ -131,9 +178,13 @@ graph TD;
 	merge_answer -.-> __end__;
 	merge_answer -.-> intake;
 	next_page --> fetch_page;
+	prepare_analysis -.-> analyse_batch;
+	prepare_analysis -.-> validate_analysis;
 	prepare_questions --> await_answer;
 	prepare_search -.-> choose_tool;
 	prepare_search -.-> summarize_search;
+	validate_analysis -.-> __end__;
+	validate_analysis -.-> evaluate_relevance;
 	prepare_plan --> __end__;
 	summarize_search --> __end__;
 	unresolved --> __end__;

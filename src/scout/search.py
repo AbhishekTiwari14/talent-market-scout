@@ -21,15 +21,9 @@ from scout.adzuna import (
     SearchResult,
     search_tool,
 )
+from scout.analysis import AnalysisDependencies, AnalysisState, analysis_summary
 from scout.intake import SearchPlan
-from scout.postings import (
-    Relevance,
-    StoredPosting,
-    add_page,
-    normalized,
-    provisional_relevance,
-    safe_url,
-)
+from scout.postings import StoredPosting, add_page, normalized, safe_url
 
 if TYPE_CHECKING:
     from scout.graph import IntakeState
@@ -61,8 +55,8 @@ Selector = Callable[[BaseTool, str], AIMessage]
 class SearchDependencies:
     adapter: Adzuna
     select: Selector
+    analysis: AnalysisDependencies
     limits: SearchLimits = SearchLimits()
-    relevance: Callable[[Posting, SearchPlan], Relevance] = provisional_relevance
 
 
 class ActiveQuery(TypedDict):
@@ -101,11 +95,9 @@ class SearchRound(TypedDict):
     pages: list[PageOutcome]
 
 
-class SearchState(TypedDict, total=False):
+class SearchState(AnalysisState, total=False):
     request: str
     intent: dict[str, object]
-    plan: dict[str, object]
-    trace: list[str]
     search_requested: bool
     active_query: ActiveQuery
     pending_call: PendingCall | None
@@ -117,10 +109,6 @@ class SearchState(TypedDict, total=False):
     http_requests: int
     selection_calls: int
     page_rows: list[dict[str, object]]
-    postings: dict[str, dict[str, object]]
-    new_ids: list[str]
-    touched_ids: list[str]
-    relevance: dict[str, Relevance]
     next_search_step: Literal["next_page", "broaden", "summarize_search"]
     termination: str
     warnings: list[str]
@@ -270,7 +258,6 @@ def attach_search(
             "search_history": [],
             "attempted": [],
             "postings": {},
-            "relevance": {},
             "http_requests": 0,
             "selection_calls": 0,
             "pages_completed": 0,
@@ -399,17 +386,17 @@ def attach_search(
         }
 
     def deduplicate(state: SearchState) -> SearchState:
-        postings, new, touched, duplicates = add_page(
+        postings, new, duplicates = add_page(
             {key: StoredPosting.model_validate(row) for key, row in state["postings"].items()},
             [Posting.model_validate(row) for row in state["page_rows"]],
             state["active_query"]["country"],
             state["search_round"],
             state["page_number"],
+            set(state.get("analysis_rows", {})),
         )
         return {
             "postings": {key: row.model_dump(mode="json") for key, row in postings.items()},
             "new_ids": new,
-            "touched_ids": touched,
             "page_rows": [],
             "search_history": _update_page(state, duplicates=duplicates, unique_added=len(new)),
             "trace": _trace(state, "deduplicate"),
@@ -418,11 +405,7 @@ def attach_search(
     def evaluate(state: SearchState) -> SearchState:
         assert deps is not None
         plan = SearchPlan.model_validate(state["plan"])
-        decisions = state["relevance"].copy()
-        for key in state["touched_ids"]:
-            item = StoredPosting.model_validate(state["postings"][key])
-            decisions[key] = deps.relevance(item.posting, plan)
-        count = sum(value == "relevant" for value in decisions.values())
+        count = _relevant(state)
         page = _last_round(state)["pages"][-1]
         more_pages = (
             state["page_number"] < deps.limits.pages_per_round
@@ -434,6 +417,8 @@ def attach_search(
         next_step: Literal["next_page", "broaden", "summarize_search"] = "summarize_search"
         if count >= plan.target:
             termination = "target_reached"
+        elif state["analysis_summary"]["failed"]:
+            termination = "analysis_incomplete"
         elif not more_pages and broader is None:
             termination = "round_limit" if state["search_round"] >= 3 else "scope_exhausted"
         elif state["http_requests"] >= deps.limits.http_attempts:
@@ -443,7 +428,6 @@ def attach_search(
         else:
             next_step = "next_page" if more_pages else "broaden"
         return {
-            "relevance": decisions,
             "next_search_step": next_step,
             "termination": termination,
             "search_history": _update_page(state, relevant_cumulative=count),
@@ -479,13 +463,12 @@ def attach_search(
             outcome = "zero_results"
         else:
             outcome = "target_met" if relevant >= plan.target else "shortfall"
+        analysis = state.get("analysis_summary") or analysis_summary(state)
         warnings = [
             "Sampled postings only. Provider totals are query estimates and must not be added.",
-            "Provisional relevance uses title and scope evidence and cannot prove semantic fit.",
+            *analysis["coverage_warnings"],
             *state.get("warnings", []),
         ]
-        if plan.seniority or plan.work_arrangement or plan.currency or plan.constraints:
-            warnings.append("Unverified local constraints leave postings uncertain.")
         conflicts = sum(
             bool(item["salary_conflict"]) for item in state.get("postings", {}).values()
         )
@@ -498,10 +481,7 @@ def attach_search(
             "rounds": rounds,
             "raw": raw,
             "duplicates": sum(page["duplicates"] for page in pages),
-            "unique": len(state.get("postings", {})),
-            "provisionally_relevant": relevant,
-            "uncertain": sum(x == "uncertain" for x in state.get("relevance", {}).values()),
-            "excluded": sum(x == "excluded" for x in state.get("relevance", {}).values()),
+            **analysis,
             "target": plan.target,
             "outcome": outcome,
             "termination": reason,
@@ -540,7 +520,7 @@ def attach_search(
     graph.add_conditional_edges("prepare_search", after_prepare)
     graph.add_conditional_edges("choose_tool", after_choice)
     graph.add_conditional_edges("fetch_page", after_fetch)
-    graph.add_edge("deduplicate", "evaluate_relevance")
+    graph.add_edge("deduplicate", "prepare_analysis")
     graph.add_conditional_edges("evaluate_relevance", after_eval)
     graph.add_edge("next_page", "fetch_page")
     graph.add_edge("broaden", "choose_tool")
@@ -548,7 +528,12 @@ def attach_search(
 
 
 def _relevant(state: SearchState) -> int:
-    return sum(value == "relevant" for value in state.get("relevance", {}).values())
+    return sum(
+        row["status"] == "validated"
+        and row["decision"] is not None
+        and row["decision"]["relevance"] == "relevant"
+        for row in state.get("analysis_rows", {}).values()
+    )
 
 
 def _last_round(state: SearchState) -> SearchRound:

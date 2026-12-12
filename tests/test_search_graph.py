@@ -9,6 +9,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from scout.adzuna import Adzuna, ProviderError, search_tool
+from scout.analysis import AnalysisDependencies, ModelReply
 from scout.intake import IntakeError
 from scout.runner import IntakeRunner
 from scout.search import SearchDependencies, SearchLimits, checked_call, signature
@@ -57,6 +58,46 @@ def call(tool, prompt, seq, **changes):
     )
 
 
+def analysis_rows(prompt):
+    payload = json.loads(prompt[prompt.index("{") :])
+    scope = payload["scope"]
+    rows = []
+    unknown = {"verdict": "unknown", "evidence": None}
+    for post in payload["postings"]:
+        title = post["title"]
+        body = post["description"]
+        rows.append(
+            {
+                "posting_id": post["posting_id"],
+                "role": {
+                    "verdict": "mismatch" if "Clerk" in title else "match",
+                    "evidence": {"source": "title", "quote": title},
+                },
+                "geography": {
+                    "verdict": "match",
+                    "evidence": {"source": "location", "quote": "Bangalore"},
+                },
+                "seniority": (
+                    {"verdict": "match", "evidence": {"source": "title", "quote": "Senior"}}
+                    if scope["seniority"] and "Senior" in title
+                    else unknown
+                ),
+                "work_arrangement": (
+                    {
+                        "verdict": "match" if "hybrid" in body else "mismatch",
+                        "evidence": {"source": "description", "quote": body},
+                    }
+                    if body.startswith("Work mode:")
+                    else unknown
+                ),
+                "constraints": [unknown for _ in scope["constraints"]],
+                "skills": [],
+                "salary": None,
+            }
+        )
+    return ModelReply({"rows": rows})
+
+
 class Fixture:
     def __init__(
         self,
@@ -68,10 +109,12 @@ class Fixture:
         limits=None,
         saver=None,
         reserve=lambda: None,
+        analysis=analysis_rows,
     ):
         responses = iter(responses)
         self.http = []
         self.prompts = []
+        self.analysis_prompts = []
         self.waits = []
 
         def handle(request):
@@ -86,13 +129,22 @@ class Fixture:
             number = len(self.prompts)
             return edit(tool, prompt, number) if edit else call(tool, prompt, number)
 
+        def extract(prompt):
+            self.analysis_prompts.append(prompt)
+            return analysis(prompt)
+
         client = httpx.Client(transport=httpx.MockTransport(handle))
         self.adapter = Adzuna(client, "mock-id", "mock-key", reserve, wait=self.waits.append)
         self.saver = saver or InMemorySaver()
         self.runner = IntakeRunner(
             intake or (lambda _: {**CLEAR, **(intent or {})}),
             self.saver,
-            SearchDependencies(self.adapter, select, limits or SearchLimits(retries=0)),
+            SearchDependencies(
+                self.adapter,
+                select,
+                AnalysisDependencies(extract),
+                limits or SearchLimits(retries=0),
+            ),
         )
 
     def run(self, request="Data Analyst, Bangalore"):
@@ -105,7 +157,7 @@ def test_first_round_sufficient():
     f = Fixture([success([job(1), job(2)], 700)], intent={"target": 2})
     state = f.run()
     summary = state["summary"]
-    assert (summary["outcome"], summary["raw"], summary["provisionally_relevant"]) == (
+    assert (summary["outcome"], summary["raw"], summary["relevant"]) == (
         "target_met",
         2,
         2,
@@ -127,7 +179,7 @@ def test_expansion_uses_unique_relevant_count_and_minimal_context():
     )
     s = f.run()["summary"]
     assert s["outcome"] == "target_met"
-    assert (s["raw"], s["duplicates"], s["unique"], s["provisionally_relevant"], s["excluded"]) == (
+    assert (s["raw"], s["duplicates"], s["unique"], s["relevant"], s["irrelevant"]) == (
         5,
         2,
         3,
@@ -151,7 +203,7 @@ def test_three_round_trace_and_insufficient_termination():
     )
     state = f.run()
     s = state["summary"]
-    assert (s["termination"], s["raw"], s["unique"], s["provisionally_relevant"]) == (
+    assert (s["termination"], s["raw"], s["unique"], s["relevant"]) == (
         "round_limit",
         6,
         4,
@@ -330,7 +382,7 @@ def test_explicit_local_constraints_make_unknowns_uncertain():
         },
     )
     s = f.run("Senior Data Analyst, Bangalore, hybrid")["summary"]
-    assert (s["provisionally_relevant"], s["uncertain"]) == (1, 2)
+    assert (s["relevant"], s["uncertain"], s["irrelevant"]) == (1, 1, 1)
     assert (
         s["original_plan"]["seniority"] == "Senior"
         and s["original_plan"]["work_arrangement"] == "hybrid"
@@ -457,3 +509,132 @@ def test_total_page_budget_is_independent_of_round_budget():
         2,
     )
     assert len(s["rounds"]) == len(f.prompts) == 1
+
+
+def test_only_verified_relevance_reaches_search_target():
+    rows = [job(n, "Data Analyst" if n < 3 else "Office Clerk") for n in range(50)]
+    f = Fixture([success(rows), success([job(100, "Analytics Specialist")])], intent={"target": 4})
+    state = f.run()
+    assert state["summary"]["relevant"] == 4
+    assert state["summary"]["irrelevant"] == 47
+    assert state["summary"]["http_requests"] == 2
+    assert [r["pages"][-1]["relevant_cumulative"] for r in state["summary"]["rounds"]] == [3, 4]
+
+
+def test_later_duplicate_with_material_source_change_is_not_reanalysed():
+    original = job(1, description="Create SQL dashboards.")
+    duplicate = job(1, description="Create SQL dashboards. Additionally, use Python.")
+    f = Fixture([success([original]), success([duplicate, job(2)])], intent={"target": 2})
+    state = f.run()
+    key = "adzuna:in:1"
+    assert sum(key in prompt for prompt in f.analysis_prompts) == 1
+    assert state["summary"]["analysed"] == state["summary"]["relevant"] == 2
+    assert state["postings"][key]["analysis_source_changed"]
+    assert len(state["postings"][key]["origins"]) == 2
+    assert state["postings"][key]["posting"]["description"] == original["description"]
+    assert [skill["name"] for skill in state["analysis_rows"][key]["decision"]["skills"]] == ["SQL"]
+
+
+@pytest.mark.parametrize("partly", [False, True])
+def test_extraction_failure_does_not_paginate_or_broaden(partly):
+    def fail(prompt):
+        result = analysis_rows(prompt)
+        return ModelReply(
+            {
+                "rows": [
+                    row
+                    for row in result.payload["rows"]
+                    if partly and row["posting_id"] == "adzuna:in:1"
+                ]
+            }
+        )
+
+    rows = [job(1), job(2)]
+    f = Fixture(
+        [success(rows, 99)],
+        intent={"target": 5},
+        limits=SearchLimits(page_size=2, pages_per_round=2, retries=0),
+        analysis=fail,
+    )
+    summary = f.run()["summary"]
+    assert (summary["outcome"], summary["termination"], summary["relevant"], summary["failed"]) == (
+        "partial",
+        "analysis_incomplete",
+        int(partly),
+        2 - int(partly),
+    )
+    assert len(f.http) == len(f.prompts) == 1
+    assert len(f.analysis_prompts) == 2
+
+
+def test_prediction_does_not_overwrite_or_supply_explicit_pay():
+    def analyse(prompt):
+        reply = analysis_rows(prompt)
+        for row in reply.payload["rows"]:
+            if row["posting_id"].endswith(":2"):
+                row["salary"] = {"quote": "USD 40 per hour", "currency": "USD", "period": "hour"}
+        return reply
+
+    f = Fixture(
+        [
+            success(
+                [
+                    job(1, salary_min=75_000, salary_is_predicted=1),
+                    job(
+                        2,
+                        description="Salary: USD 40 per hour.",
+                        salary_min=100_000,
+                        salary_is_predicted=1,
+                    ),
+                ]
+            )
+        ],
+        intent={"target": 2},
+        analysis=analyse,
+    )
+    state = f.run()
+    for key, amount in (("adzuna:in:1", 75_000), ("adzuna:in:2", 100_000)):
+        saved = state["postings"][key]
+        assert saved["posting"]["salary_min"] == amount
+        assert saved["pay_observations"][0]["salary_is_predicted"] is True
+        assert saved["pay_observations"][0]["salary_period"] is None
+    assert state["analysis_rows"]["adzuna:in:1"]["decision"]["salary"] is None
+    assert state["summary"]["with_explicit_salary"] == 1
+
+
+def test_analysis_only_reads_completed_source_and_writes_separate_thread(tmp_path, monkeypatch):
+    from scout.cli import main
+
+    source = tmp_path / "search.sqlite"
+    output = tmp_path / "analysis.sqlite"
+    with SqliteSaver.from_conn_string(str(source)) as saver:
+        f = Fixture([success([job(1)])], intent={"target": 1}, saver=saver)
+        thread = f.runner.start("Data Analyst, Bangalore")
+        f.runner.search(thread)
+    source_contents = source.read_bytes()
+
+    class FakeGemini:
+        requests = 0
+
+        def __call__(self, prompt):
+            self.requests += 1
+            return analysis_rows(prompt)
+
+    monkeypatch.setattr("scout.analysis_cli.GeminiAnalysis", lambda *_: FakeGemini())
+    monkeypatch.setattr("scout.analysis_cli.gemini_credentials", lambda: ("fake-model", "fake-key"))
+    args = [
+        "analyse",
+        "--source",
+        str(source),
+        "--thread-id",
+        thread,
+        "--live",
+        "--gemini-budget",
+        "1",
+        "--output",
+    ]
+    assert main([*args, str(source)]) == 2
+    assert main([*args, str(output)]) == 0
+    assert source.read_bytes() == source_contents
+    assert output.exists()
+    assert len(f.http) == 1

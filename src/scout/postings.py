@@ -1,4 +1,4 @@
-"""Conservative posting identity, evidence merging and provisional relevance."""
+"""Conservative posting identity and provider evidence merging."""
 
 from __future__ import annotations
 
@@ -11,9 +11,6 @@ import httpx
 from pydantic import BaseModel, Field
 
 from scout.adzuna import Posting
-from scout.intake import SearchPlan
-
-Relevance = Literal["relevant", "uncertain", "excluded"]
 
 
 def normalized(text: str) -> str:
@@ -80,6 +77,7 @@ class StoredPosting(BaseModel):
     pay_observations: list[Pay] = Field(default_factory=list)
     fingerprints: list[str] = Field(default_factory=list)
     salary_conflict: bool = False
+    analysis_source_changed: bool = False
 
 
 def fingerprint(posting: Posting) -> str | None:
@@ -100,7 +98,8 @@ def add_page(
     country: str,
     round_no: int,
     page: int,
-) -> tuple[dict[str, StoredPosting], list[str], list[str], int]:
+    analysed_ids: set[str],
+) -> tuple[dict[str, StoredPosting], list[str], int]:
     postings = previous.copy()
     ids: dict[str, str] = {}
     urls: dict[str, str] = {}
@@ -120,7 +119,6 @@ def add_page(
             fingerprints.setdefault(prior, key)
 
     discovered: list[str] = []
-    touched: list[str] = []
     duplicates = 0
     for raw in rows:
         row = raw.model_copy(update={"redirect_url": safe_url(raw.redirect_url)})
@@ -162,6 +160,19 @@ def add_page(
                         stored["area"] = incoming.area
             if len(row.description) > len(old.posting.description):
                 data["description"] = row.description
+            source_changed = old.analysis_source_changed
+            if key in analysed_ids:
+                # Keep the exact primary text that backed the first analysis.
+                # Later origins and numeric pay observations are still retained.
+                source_changed |= any(
+                    incoming_data[field] and incoming_data[field] != getattr(old.posting, field)
+                    for field in ("title", "description")
+                ) or (row.location is not None and row.location != old.posting.location)
+                data.update(
+                    title=old.posting.title,
+                    description=old.posting.description,
+                    location=old.posting.model_dump()["location"],
+                )
             observations = list(old.pay_observations)
             if pay not in observations:
                 observations.append(pay)
@@ -179,43 +190,9 @@ def add_page(
                     dict.fromkeys([*old.fingerprints, *([by_text] if by_text else [])])
                 ),
                 salary_conflict=conflict,
+                analysis_source_changed=source_changed,
             )
         postings[key] = item
         index(key, row, item.origins)
         index(key, item.posting, item.origins)
-        touched.append(key)
-    return postings, discovered, list(dict.fromkeys(touched)), duplicates
-
-
-def provisional_relevance(posting: Posting, plan: SearchPlan) -> Relevance:
-    if not any(matches(title, posting.title) for title in [plan.role, *plan.title_variants]):
-        return "excluded"
-    area = ""
-    if posting.location:
-        area = ", ".join([posting.location.display_name or "", *posting.location.area])
-    if plan.location and not all(matches(part, area) for part in plan.location.split(",")):
-        return "uncertain"
-    body = f"{posting.title} {posting.description}"
-    if plan.seniority and not matches(plan.seniority, posting.title):
-        return "uncertain"
-    if plan.work_arrangement:
-        known_modes = {mode for mode in ("remote", "hybrid", "on-site") if matches(mode, body)}
-        if known_modes != {plan.work_arrangement}:
-            return "uncertain"
-        # An isolated match may occur in negated text. Require affirmative label-like evidence.
-        label = re.escape(plan.work_arrangement).replace(r"\-", "[- ]?")
-        if not re.search(rf"\b(?:work (?:mode|arrangement)|location)\s*:\s*{label}\b", body, re.I):
-            return "uncertain"
-    if plan.currency and posting.salary_currency != plan.currency:
-        return "uncertain"
-    # Arbitrary constraints require interpretation beyond this baseline.
-    for constraint in plan.constraints:
-        if not (
-            matches(constraint, area)
-            or (
-                plan.work_arrangement
-                and normalized(constraint) == normalized(plan.work_arrangement)
-            )
-        ):
-            return "uncertain"
-    return "relevant"
+    return postings, discovered, duplicates

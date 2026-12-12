@@ -12,6 +12,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
+from scout.analysis import AnalysisDependencies, attach_analysis
 from scout.intake import (
     PROMPT,
     Clarification,
@@ -94,6 +95,7 @@ def build_graph(
     model: IntakeModel,
     saver: BaseCheckpointSaver[str],
     search: SearchDependencies | None = None,
+    analysis: AnalysisDependencies | None = None,
 ) -> CompiledStateGraph[IntakeState, None, IntakeState, IntakeState]:
     def intake(state: IntakeState) -> IntakeState:
         trace = step(state, "intake")
@@ -182,10 +184,13 @@ def build_graph(
     graph.add_node("prepare_plan", prepare_plan)
     graph.add_node("unresolved", unresolved)
 
-    def entry(state: IntakeState) -> Literal["intake", "prepare_search"]:
+    def entry(state: IntakeState) -> Literal["intake", "prepare_search", "prepare_analysis"]:
+        if state.get("analysis_requested"):
+            return "prepare_analysis"
         return "prepare_search" if state.get("search_requested") else "intake"
 
     attach_search(graph, search)
+    attach_analysis(graph, search.analysis if search else analysis)
     graph.add_conditional_edges(START, entry)
     graph.add_conditional_edges("intake", route)
     graph.add_edge("prepare_questions", "await_answer")

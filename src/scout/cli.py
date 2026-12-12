@@ -8,6 +8,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from scout.analysis_cli import register_analysis_commands, run_analysis_command
 from scout.runner import register_commands, run_command
 from scout.settings import Settings, SettingsError
 
@@ -19,6 +20,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command")
     register_commands(subparsers)
+    register_analysis_commands(subparsers)
     subparsers.add_parser("config-check", help="validate locally configured provider credentials")
     probe = subparsers.add_parser("probe", help="check Gemini and Adzuna feasibility")
     probe.add_argument("--live", action="store_true", required=True)
@@ -32,6 +34,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command in {"start", "inspect", "resume", "plan", "search", "summary"}:
         return run_command(args)
+    if args.command in {"analyse", "analysis-summary", "evidence"}:
+        return run_analysis_command(args)
     if args.command == "probe":
         from scout.adzuna import ProbeError
         from scout.probe import RequestBudget, run_probe

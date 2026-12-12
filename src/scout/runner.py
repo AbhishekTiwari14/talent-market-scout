@@ -27,6 +27,8 @@ from langsmith import tracing_context
 from pydantic import ValidationError
 
 from scout.adzuna import Adzuna, ProbeError
+from scout.analysis import AnalysisDependencies, AnalysisLimits
+from scout.analysis_model import GeminiAnalysis
 from scout.graph import IntakeState, build_graph
 from scout.intake import Clarification, IntakeError, IntakeModel, configured_intake
 from scout.probe import gemini, measured
@@ -43,6 +45,7 @@ class IntakeRunner:
     ) -> None:
         self.graph = build_graph(model, saver, search)
         self._search_enabled = search is not None
+        self._search_concurrency = search.analysis.limits.concurrency if search else 1
         self._lock = RLock()
 
     @staticmethod
@@ -108,6 +111,7 @@ class IntakeRunner:
                 raise IntakeError("Live search access was not configured")
             config = self.config(thread_id)
             config["recursion_limit"] = 100
+            config["max_concurrency"] = self._search_concurrency
             with tracing_context(enabled=False):
                 self.graph.invoke({"search_requested": True}, config)
 
@@ -126,14 +130,20 @@ def resume_lock(db: Path) -> Iterator[None]:
         yield
 
 
-def local_model() -> IntakeModel:
+def gemini_credentials() -> tuple[str, str]:
     values = dotenv_values(Path.cwd() / ".env")
     key = (os.environ.get("GOOGLE_API_KEY", values.get("GOOGLE_API_KEY")) or "").strip()
     if not key:
         raise IntakeError("Set GOOGLE_API_KEY in the local environment or .env")
     model_id = (os.environ.get("SCOUT_MODEL", values.get("SCOUT_MODEL")) or "").strip()
+    return model_id or "gemini-3.5-flash-lite", key
+
+
+def local_model() -> IntakeModel:
     try:
-        return configured_intake(model_id or "gemini-3.5-flash-lite", key)
+        return configured_intake(*gemini_credentials())
+    except IntakeError:
+        raise
     except Exception:
         raise IntakeError("Could not initialize the configured Gemini model") from None
 
@@ -154,13 +164,20 @@ def register_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
     search.add_argument("--pages-per-round", type=int, choices=range(1, 7), default=1)
     search.add_argument("--page-budget", type=int, choices=range(1, 13), default=12)
     search.add_argument("--retries", type=int, choices=range(3), default=2)
+    search.add_argument("--analysis-concurrency", type=int, choices=(1, 2), default=1)
+    search.add_argument("--analysis-budget", type=int, choices=range(1, 25), default=24)
 
 
 @contextmanager
-def live_search(limits: SearchLimits) -> Iterator[SearchDependencies]:
+def live_search(
+    limits: SearchLimits, analysis_limits: AnalysisLimits, analysis_budget: int
+) -> Iterator[SearchDependencies]:
     settings = Settings.from_env()
     try:
         model = gemini(settings)
+        analysis_model = GeminiAnalysis(
+            settings.scout_model, settings.google_api_key, analysis_budget
+        )
     except Exception:
         raise IntakeError("Could not initialize the configured Gemini model") from None
 
@@ -178,6 +195,7 @@ def live_search(limits: SearchLimits) -> Iterator[SearchDependencies]:
         yield SearchDependencies(
             Adzuna(client, settings.adzuna_app_id, settings.adzuna_app_key, lambda: None),
             select,
+            AnalysisDependencies(analysis_model, analysis_limits),
             limits,
         )
 
@@ -218,7 +236,11 @@ def run_command(args: argparse.Namespace) -> int:
                             http_attempts=args.http_budget,
                             retries=args.retries,
                         )
-                        with live_search(limits) as providers:
+                        with live_search(
+                            limits,
+                            AnalysisLimits(concurrency=args.analysis_concurrency),
+                            args.analysis_budget,
+                        ) as providers:
                             IntakeRunner(invoke, saver, providers).search(thread_id)
             state = runner.inspect(thread_id).values
             status = "searched" if state.get("summary") else state["status"]
