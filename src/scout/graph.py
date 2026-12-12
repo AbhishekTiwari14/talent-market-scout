@@ -12,7 +12,15 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
-from scout.intake import PROMPT, Clarification, IntakeError, IntakeModel, Intent, make_plan
+from scout.intake import (
+    PROMPT,
+    Clarification,
+    IntakeError,
+    IntakeModel,
+    Intent,
+    make_plan,
+    resolve_geography,
+)
 
 Status = Literal["intake", "waiting", "ready", "unresolved", "failed"]
 
@@ -77,11 +85,11 @@ def interpret(model: IntakeModel, state: IntakeState) -> Intent:
                 if values[field] is None:
                     values[field] = getattr(previous, field)
             try:
-                return Intent.model_validate(values)
+                intent = Intent.model_validate(values)
             except ValidationError:
                 feedback = "\nKeep the constraints concise and within the schema bounds."
                 continue
-        return intent
+        return resolve_geography(intent, sources)
     raise IntakeError("Gemini returned invalid intake data after one repair attempt")
 
 
@@ -157,9 +165,14 @@ def build_graph(
         }
 
     def unresolved(state: IntakeState) -> IntakeState:
+        intent = Intent.model_validate(state["intent"])
+        remaining = "; ".join(question.text for question in intent.questions)
+        role = intent.role or "Payroll Specialist"
+        place = intent.location if intent.geographic_scope != "unresolved" else None
+        example = f"{role}, {place or 'Dublin, Ireland'}"
         return {
             "status": "unresolved",
-            "issue": "Start a new run with a specific role and scope.",
+            "issue": f'Still unresolved: {remaining} Start a new run, for example: "{example}".',
             "trace": step(state, "unresolved"),
         }
 

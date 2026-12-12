@@ -50,6 +50,11 @@ project directory. The local checkpoint is `runs/intake.sqlite`; set `SCOUT_CHEC
 a different file. Inspect and plan read the checkpoint without contacting Gemini. Checkpoints
 contain the request and answers, so keep them private.
 
+Plans report `country` as an ISO alpha-2 code and `geographic_scope` as `city`, `region`, or
+`country`. A country-wide plan has a null `location`. Earlier checkpoints remain readable
+and may lack the scope field. The plan's `role` is always the primary search title.
+`title_variants` lists optional alternatives and can be empty.
+
 The graph asks at most two rounds of clarification. `await_answer` can replay on resume,
 so the preceding node prepares all question text and the answer is merged in a separate node.
 The generated Mermaid diagram uses dashed edges for routing decisions.

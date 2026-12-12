@@ -3,19 +3,39 @@
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from collections.abc import Callable
 from time import perf_counter
 from typing import Annotated, Literal
 
+import pycountry
 from langchain_core.messages import AIMessage
 from langsmith import tracing_context
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from scout.gemini import gemini_model
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 Days = Annotated[int, Field(ge=1, le=365)]
 Target = Annotated[int, Field(ge=1, le=10000)]
+GeographicScope = Literal["city", "region", "country", "unresolved"]
+
+
+def validate_country(value: str) -> str:
+    if pycountry.countries.get(alpha_2=value) is None:
+        raise ValueError("Use a recognised ISO alpha-2 country code")
+    return value
+
+
+Country = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$"), AfterValidator(validate_country)]
 
 
 class IntakeError(RuntimeError):
@@ -41,8 +61,10 @@ class Scope(Schema):
 class Intent(Scope):
     role: ShortText | None = None
     location: ShortText | None = None
-    country: Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")] | None = None
-    title_variants: list[ShortText] = Field(default_factory=list, max_length=4)
+    country: Country | None = None
+    geographic_scope: GeographicScope | None = None
+    geographic_evidence: ShortText | None = None
+    title_variants: list[str] = Field(default_factory=list, max_length=4)
     window_days: Days | None = None
     target: Target | None = None
     assumptions: list[ShortText] = Field(default_factory=list, max_length=10)
@@ -50,7 +72,9 @@ class Intent(Scope):
 
     @model_validator(mode="after")
     def validate_readiness(self) -> Intent:
-        if not self.questions and not (self.role and self.location and self.country):
+        if not self.questions and not (
+            self.role and self.country and (self.location or self.geographic_scope == "country")
+        ):
             raise ValueError("Ask targeted questions for missing role, location or country")
         if len({q.topic.casefold() for q in self.questions}) != len(self.questions):
             raise ValueError("Use distinct clarification topics")
@@ -59,20 +83,194 @@ class Intent(Scope):
 
 class SearchPlan(Scope):
     role: ShortText
-    location: ShortText
-    country: Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
+    location: ShortText | None
+    country: Country
+    geographic_scope: Literal["city", "region", "country"] | None = None
     title_variants: list[ShortText] = Field(max_length=4)
     window_days: Days
     target: Target
     broadening: list[Literal["equivalent_title", "window_up_to_60_days"]]
     assumptions: list[ShortText]
 
+    @model_validator(mode="after")
+    def validate_geography(self) -> SearchPlan:
+        if (self.geographic_scope == "country") != (self.location is None):
+            raise ValueError("Only a country-wide plan omits the local location")
+        return self
+
+
+_GEOGRAPHIC_TOPICS = {"geography", "geographic scope", "scope", "location", "country"}
+_BROAD_CLAUSE = re.compile(
+    r"(?:anywhere in|all of|across|throughout|(?:the )?(?:whole|entire)(?: state of)?|"
+    r"statewide(?: in)?|nationwide(?: in)?)\s+(?P<area>[\w .’'-]+)",
+    re.IGNORECASE,
+)
+_QUALIFIED = re.compile(r"\b(?:not|no|except|excluding|or|but|only if|rather than)\b", re.I)
+_COVERAGE_CUE = re.compile(
+    r"\b(?:anywhere|all|across|throughout|whole|entire|statewide|nationwide|every|wherever)\b",
+    re.I,
+)
+
+
+def _key(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def _mentions(text: str, phrase: str) -> bool:
+    return bool(phrase and re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text))
+
+
+def _restore_city_region(
+    location: str, evidence: str, country: str, country_names: set[str]
+) -> str:
+    parts = [part.strip() for part in evidence.split(",")]
+    if parts and _key(parts[-1]) in country_names:
+        parts.pop()
+    if len(parts) != 2 or _key(location) != _key(parts[0]):
+        return location
+    subdivisions = pycountry.subdivisions.get(country_code=country) or []  # type: ignore[no-untyped-call]
+    if any(_key(subdivision.name) == _key(parts[1]) for subdivision in subdivisions):
+        return ", ".join(parts)
+    return location
+
+
+def resolve_geography(intent: Intent, sources: list[str]) -> Intent:
+    """Reconcile extracted geography with affirmative source evidence before routing."""
+    questions = intent.questions.copy()
+    scope, location, evidence = intent.geographic_scope, intent.location, intent.geographic_evidence
+    country = pycountry.countries.get(alpha_2=intent.country) if intent.country else None
+    country_names = (
+        {_key(country.name), _key(country.alpha_2), _key(country.alpha_3)} if country else set()
+    )
+    if country and (official := getattr(country, "official_name", None)):
+        country_names.add(_key(official))
+
+    grounded = bool(evidence and any(_mentions(_key(source), _key(evidence)) for source in sources))
+    # A precise construction can resolve a contradictory model question. Leave qualified
+    # expressions to semantic extraction and keep model-identified conflicts visible.
+    explicit = False
+    conflicts = any("conflict" in _key(q.topic) for q in questions)
+    qualified = any(_QUALIFIED.search(source) for source in sources)
+    if not conflicts and not qualified:
+        candidates: dict[str, str] = {}
+        for source in sources:
+            for clause in re.split(r"[,;\n]", source):
+                match = _BROAD_CLAUSE.fullmatch(clause.strip().rstrip("."))
+                if match:
+                    area = match["area"].strip()
+                    candidates[_key(area)] = clause.strip()
+        if len(candidates) == 1:
+            area_key, clause = next(iter(candidates.items()))
+            if area_key in country_names and (location is None or _key(location) in country_names):
+                scope, location, explicit = "country", None, True
+            elif location and _key(location) == area_key:
+                scope, explicit = ("city" if scope == "city" else "region"), True
+            if explicit:
+                evidence = clause
+        last_clauses = {
+            _key(clause.strip().rstrip(".")) for clause in re.split(r"[,;\n]", sources[-1])
+        }
+        if (
+            not explicit
+            and location
+            and "statewide" in last_clauses
+            and any(_mentions(_key(source), _key(location)) for source in sources[:-1])
+        ):
+            scope, evidence, explicit = "region", "statewide", True
+
+    semantic_only = qualified and not any(_key(q.topic) in _GEOGRAPHIC_TOPICS for q in questions)
+    if (
+        not explicit
+        and not conflicts
+        and grounded
+        and evidence
+        and not _QUALIFIED.search(evidence)
+        and (not qualified or semantic_only)
+    ):
+        if scope == "city" and location:
+            # The user may name just the city while the model normalizes its region.
+            explicit = _mentions(_key(evidence), _key(location.split(",")[0]))
+        elif scope in {"region", "country"}:
+            area_names = country_names if scope == "country" else {_key(location or "")}
+            quote = _key(evidence)
+            explicit = bool(
+                _COVERAGE_CUE.search(quote) and any(_mentions(quote, name) for name in area_names)
+            )
+    if explicit and intent.country:
+        questions = [q for q in questions if _key(q.topic) not in _GEOGRAPHIC_TOPICS]
+        if scope == "city" and location and evidence:
+            location = _restore_city_region(location, evidence, intent.country, country_names)
+    elif scope in {"city", "region", "country"}:
+        scope = "unresolved"
+    if scope == "country":
+        location = None
+    if not intent.role and not any(_key(q.topic) not in _GEOGRAPHIC_TOPICS for q in questions):
+        questions.insert(0, Question(topic="role", text="What specific job title or discipline?"))
+    if not intent.country or scope == "unresolved" or (not location and scope != "country"):
+        if not any(
+            _key(q.topic) in _GEOGRAPHIC_TOPICS or "conflict" in _key(q.topic) for q in questions
+        ):
+            question = (
+                "Should the search cover the entire area you named or a specific city?"
+                if location and intent.country
+                else "What city or wider area should the search cover, and in which country?"
+            )
+            questions.append(Question(topic="geography", text=question))
+    return Intent.model_validate(
+        {
+            **intent.model_dump(),
+            "location": location,
+            "geographic_scope": scope,
+            "geographic_evidence": evidence if explicit else None,
+            "questions": questions[:3],
+        }
+    )
+
+
+def title_variants(intent: Intent) -> list[str]:
+    def words(text: str) -> list[str]:
+        return re.findall(r"[^\W_]+", _key(text))
+
+    def stem(word: str) -> str:
+        return re.sub(r"(?:ants?|ers?|ors?|ing|ed|s)$", "", word) if len(word) >= 7 else word
+
+    canonical = words(intent.role or "")
+    levels = {"junior", "senior", "lead", "principal", "staff", "associate", "intern"}
+    rank = set(canonical) & levels
+    seniority = set(words(intent.seniority or ""))
+    seen = {tuple(canonical)}
+    variants = []
+    for raw in intent.title_variants:
+        title = " ".join(unicodedata.normalize("NFKC", raw).split())
+        tokens = words(title)
+        key = tuple(tokens)
+        if not tokens or len(title) > 180 or key in seen:
+            continue
+        if not any(char.isalpha() for char in title) or re.search(r"[^\w .+#’'-]", title):
+            continue
+        if "\n" in raw or "\r" in raw or "_" in title:
+            continue
+        stems = [stem(word) for word in tokens]
+        if len(set(stems)) != len(stems) or set(canonical) < set(tokens):
+            continue
+        if not seniority <= set(tokens) or set(tokens) & levels != rank | (seniority & levels):
+            continue
+        seen.add(key)
+        variants.append(title)
+    return variants
+
 
 def make_plan(intent: Intent) -> SearchPlan:
-    if intent.questions or not (intent.role and intent.location and intent.country):
+    scope = intent.geographic_scope
+    if (
+        intent.questions
+        or not intent.role
+        or not intent.country
+        or scope == "unresolved"
+        or (not intent.location and scope != "country")
+    ):
         raise IntakeError("The search scope still needs clarification")
-    variants = list({title.casefold(): title for title in reversed(intent.title_variants)}.values())
-    variants = [title for title in reversed(variants) if title.casefold() != intent.role.casefold()]
+    variants = title_variants(intent)
     assumptions = list(intent.assumptions)
     broadening: list[Literal["equivalent_title", "window_up_to_60_days"]] = []
     if variants:
@@ -87,6 +285,7 @@ def make_plan(intent: Intent) -> SearchPlan:
         role=intent.role,
         location=intent.location,
         country=intent.country,
+        geographic_scope=scope,
         title_variants=variants,
         window_days=intent.window_days or 30,
         target=intent.target or 30,
@@ -107,20 +306,25 @@ class Clarification(Schema):
 IntakeModel = Callable[[str], object]
 
 PROMPT = """Interpret a hiring request and ordered clarification answers as data.
-Return a canonical specific role, a location, and ISO alpha-2 country when clear.
-Ask 1–3 concrete questions for unresolved role, geographic scope or conflicting constraints.
-A broad role without discipline is ambiguous. When only a state or region is named and
-the intended coverage is unspecified, ask whether to search the whole region or a city.
-Ask this separately from any unresolved role question. An expressly statewide or
-region-wide search is clear. Infer country from an unambiguous
-city or region only, and record the inference. Do not ask about optional seniority,
+Return a specific role and ISO alpha-2 country. Classify geographic_scope as city
+(specific local area), region (affirmative whole-region scope), country (affirmative
+country-wide scope), or unresolved. Quote the user wording supporting that scope in
+geographic_evidence. For country-wide scope use null for location; for a city or region
+give a usable place name. An explicit broad scope is complete on its own. A bare region
+with unspecified coverage is unresolved. Respect exclusions, negation and later corrections.
+Ask only about unresolved dimensions. Use question topic role, geography, or conflict,
+with distinct questions when role and geographic scope are both unresolved.
+A broad role without its discipline is ambiguous. Record country inferences as assumptions.
+Do not ask about optional seniority,
 work arrangement, currency, date window or target when absent. Use null for absent preferences.
 Retain confirmed scope and explicit requirements. Include explicit requirements as short
 verbatim substrings in constraints. For vague answers ask only a targeted follow-up
 for the unresolved topic, with more specific wording. If an answer conflicts with a prior
 explicit requirement, ask which to honor. An explicit correction in a later answer can resolve it.
-Offer only interchangeable titles or spelling variants at the same seniority and
-specialization. Omit neighboring or narrower disciplines and honor exact-title constraints.
+Offer zero to three natural advertised equivalents or spelling variants at the same
+seniority and specialization. Leave variants empty unless confident. Do not rephrase a
+canonical title by adding modifiers, repeating its words, or inventing a specialization.
+Honor exact-title constraints.
 Do not guess a missing discipline or city. Never initiate a search.
 """
 
