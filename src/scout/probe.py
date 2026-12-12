@@ -14,9 +14,10 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langsmith import tracing_context
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
 from scout.adzuna import Adzuna, Posting, ProbeError, SearchArgs, SearchResult, search_tool
+from scout.gemini import gemini_model
 from scout.settings import Settings
 
 MARKETS = {
@@ -67,13 +68,7 @@ class RequestBudget:
 
 
 def gemini(settings: Settings) -> ChatGoogleGenerativeAI:
-    return ChatGoogleGenerativeAI(
-        model=settings.scout_model,
-        api_key=SecretStr(settings.google_api_key),
-        vertexai=False,
-        max_retries=0,
-        timeout=30,
-    )
+    return gemini_model(settings.scout_model, settings.google_api_key)
 
 
 def select_call(message: AIMessage, expected: SearchArgs, tool: BaseTool) -> SearchArgs:

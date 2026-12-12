@@ -8,15 +8,17 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from scout.runner import register_commands, run_command
 from scout.settings import Settings, SettingsError
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scout",
-        description="Talent Market Scout. Provider calls require an explicit live probe.",
+        description="Talent Market Scout hiring intake and provider feasibility probes.",
     )
     subparsers = parser.add_subparsers(dest="command")
+    register_commands(subparsers)
     subparsers.add_parser("config-check", help="validate locally configured provider credentials")
     probe = subparsers.add_parser("probe", help="check Gemini and Adzuna feasibility")
     probe.add_argument("--live", action="store_true", required=True)
@@ -28,6 +30,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command in {"start", "inspect", "resume", "plan"}:
+        return run_command(args)
     if args.command == "probe":
         from scout.adzuna import ProbeError
         from scout.probe import RequestBudget, run_probe

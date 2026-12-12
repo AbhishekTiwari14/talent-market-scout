@@ -1,0 +1,164 @@
+"""Local entry points for starting, inspecting and resuming a checkpointed run."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sqlite3
+import sys
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from threading import RLock
+from uuid import UUID, uuid4
+
+from dotenv import dotenv_values
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.types import Command, StateSnapshot
+from langsmith import tracing_context
+from pydantic import ValidationError
+
+from scout.graph import IntakeState, build_graph
+from scout.intake import Clarification, IntakeError, IntakeModel, configured_intake
+
+
+class IntakeRunner:
+    def __init__(self, model: IntakeModel, saver: BaseCheckpointSaver[str]) -> None:
+        self.graph = build_graph(model, saver)
+        self._lock = RLock()
+
+    @staticmethod
+    def config(thread_id: str) -> RunnableConfig:
+        try:
+            uid = UUID(thread_id)
+        except ValueError:
+            raise IntakeError("Invalid thread ID") from None
+        return {"configurable": {"thread_id": str(uid)}}
+
+    def start(self, request: str) -> str:
+        request = request.strip()
+        if not request or len(request) > 4000:
+            raise IntakeError("Enter a hiring request between 1 and 4000 characters")
+        thread_id = str(uuid4())
+        initial: IntakeState = {
+            "request": request,
+            "as_of": datetime.now(UTC).isoformat(),
+            "status": "intake",
+            "rounds": 0,
+            "history": [],
+        }
+        with tracing_context(enabled=False):
+            self.graph.invoke(initial, self.config(thread_id))
+        return thread_id
+
+    def inspect(self, thread_id: str) -> StateSnapshot:
+        snapshot = self.graph.get_state(self.config(thread_id))
+        if not snapshot.values:
+            raise IntakeError("Unknown thread ID")
+        return snapshot
+
+    def resume(self, thread_id: str, question_id: str, answer: str) -> None:
+        try:
+            reply = Clarification(question_id=question_id, answer=answer)
+        except ValidationError:
+            raise IntakeError(
+                "Supply a question ID and an answer between 1 and 2000 characters"
+            ) from None
+        with self._lock:
+            snapshot = self.inspect(thread_id)
+            pending = snapshot.values.get("pending")
+            if snapshot.next != ("await_answer",) or not snapshot.interrupts or not pending:
+                raise IntakeError("This run has no pending clarification")
+            if reply.question_id != pending["question_id"]:
+                raise IntakeError("Stale or wrong-thread question ID")
+            with tracing_context(enabled=False):
+                self.graph.invoke(
+                    Command(resume={snapshot.interrupts[0].id: reply.model_dump(mode="json")}),
+                    self.config(thread_id),
+                )
+
+
+@contextmanager
+def resume_lock(db: Path) -> Iterator[None]:
+    # The checkpointer commits its own writes. A separate transaction covers
+    # validation and invocation, and SQLite releases it if the process exits.
+    with closing(sqlite3.connect(db.with_suffix(".resume-lock.sqlite"), timeout=0)) as guard:
+        try:
+            guard.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            raise IntakeError(
+                "Another resume is in progress or the resume lock is unavailable"
+            ) from None
+        yield
+
+
+def local_model() -> IntakeModel:
+    values = dotenv_values(Path.cwd() / ".env")
+    key = (os.environ.get("GOOGLE_API_KEY", values.get("GOOGLE_API_KEY")) or "").strip()
+    if not key:
+        raise IntakeError("Set GOOGLE_API_KEY in the local environment or .env")
+    model_id = (os.environ.get("SCOUT_MODEL", values.get("SCOUT_MODEL")) or "").strip()
+    try:
+        return configured_intake(model_id or "gemini-3.5-flash-lite", key)
+    except Exception:
+        raise IntakeError("Could not initialize the configured Gemini model") from None
+
+
+def register_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    start = subparsers.add_parser("start", help="interpret a hiring request with Gemini")
+    start.add_argument("request")
+    for command in ("inspect", "resume", "plan"):
+        parser = subparsers.add_parser(command, help=f"{command.capitalize()} an intake run")
+        parser.add_argument("thread_id")
+        if command == "resume":
+            parser.add_argument("--question-id", required=True)
+            parser.add_argument("--answer", required=True)
+
+
+def run_command(args: argparse.Namespace) -> int:
+    db = Path(os.environ.get("SCOUT_CHECKPOINT", "runs/intake.sqlite"))
+    provider: IntakeModel | None = None
+
+    def invoke(prompt: str) -> object:
+        nonlocal provider
+        if provider is None:
+            provider = local_model()
+        return provider(prompt)
+
+    previous = logging.root.manager.disable
+    logging.disable(sys.maxsize)
+    try:
+        db.parent.mkdir(parents=True, exist_ok=True)
+        with SqliteSaver.from_conn_string(str(db)) as saver:
+            runner = IntakeRunner(invoke, saver)
+            thread_id = args.thread_id if args.command != "start" else runner.start(args.request)
+            if args.command == "resume":
+                with resume_lock(db):
+                    runner.resume(thread_id, args.question_id, args.answer)
+            state = runner.inspect(thread_id).values
+            print(f"Thread: {thread_id}\nStatus: {state['status']}")
+            print(f"Trace: {' -> '.join(state.get('trace', []))}")
+            if pending := state.get("pending"):
+                print(f"Question ID: {pending['question_id']}")
+                for question in pending["questions"]:
+                    print(f"- {question}")
+            if plan := state.get("plan"):
+                print(json.dumps(plan, ensure_ascii=True, indent=2))
+            elif args.command == "plan":
+                print("No validated plan is available.")
+            if issue := state.get("issue"):
+                print(issue)
+            return 2 if state["status"] in {"failed", "unresolved"} else 0
+    except (IntakeError, OSError, sqlite3.Error) as error:
+        message = (
+            str(error) if isinstance(error, IntakeError) else "Could not access local checkpoint"
+        )
+        print(message, file=sys.stderr)
+        return 2
+    finally:
+        logging.disable(previous)

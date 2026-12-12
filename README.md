@@ -1,6 +1,6 @@
 # Talent Market Scout
 
-A local job market research tool with an opt-in Gemini and Adzuna feasibility probe.
+A local job market research tool with checkpointed hiring intake and an opt-in provider probe.
 
 ## Requirements
 
@@ -31,6 +31,59 @@ uv run pytest -q
 ```
 
 Tests and CI use local fixtures only.
+
+## Hiring intake
+
+Starting or resuming intake uses the configured Gemini model. Each run ends at a validated
+search plan or a status explaining why the plan could not be created.
+
+```powershell
+uv run scout start "Data Analyst, Bangalore"
+uv run scout start "Engineer, Texas"
+uv run scout inspect "<thread-id>"
+uv run scout resume "<thread-id>" --question-id "<question-id>" --answer "Software engineering, Austin, Texas, on-site."
+uv run scout plan "<thread-id>"
+```
+
+Use the IDs printed by the paused run. The same commands work from a new terminal in the
+project directory. The local checkpoint is `runs/intake.sqlite`; set `SCOUT_CHECKPOINT` to use
+a different file. Inspect and plan read the checkpoint without contacting Gemini. Checkpoints
+contain the request and answers, so keep them private.
+
+The graph asks at most two rounds of clarification. `await_answer` can replay on resume,
+so the preceding node prepares all question text and the answer is merged in a separate node.
+The generated Mermaid diagram uses dashed edges for routing decisions.
+
+```mermaid
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+    __start__([<p>__start__</p>]):::first
+    intake(intake)
+    prepare_questions(prepare_questions)
+    await_answer(await_answer)
+    merge_answer(merge_answer)
+    prepare_plan(prepare_plan)
+    unresolved(unresolved)
+    __end__([<p>__end__</p>]):::last
+    __start__ --> intake;
+    await_answer --> merge_answer;
+    intake -.-> __end__;
+    intake -.-> prepare_plan;
+    intake -.-> prepare_questions;
+    intake -.-> unresolved;
+    merge_answer -.-> __end__;
+    merge_answer -.-> intake;
+    prepare_questions --> await_answer;
+    prepare_plan --> __end__;
+    unresolved --> __end__;
+    classDef default fill:#f2f0ff,line-height:1.2
+    classDef first fill-opacity:0
+    classDef last fill:#bfb6fc
+```
 
 ## Live feasibility probes
 
