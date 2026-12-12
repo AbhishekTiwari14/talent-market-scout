@@ -81,9 +81,12 @@ def select_call(message: AIMessage, expected: SearchArgs, tool: BaseTool) -> Sea
         args = SearchArgs.model_validate(call["args"])
     except ValueError:
         raise ProbeError("Gemini emitted invalid search arguments") from None
-    if any(
-        getattr(args, key).casefold() != getattr(expected, key).casefold()
-        for key in ("country", "title", "location")
+    if (
+        args.country != expected.country
+        or args.title.casefold() != expected.title.casefold()
+        or (args.location or "").casefold() != (expected.location or "").casefold()
+        or args.geographic_scope != expected.geographic_scope
+        or args.max_days_old != expected.max_days_old
     ):
         raise ProbeError("Gemini search arguments changed the requested market or role")
     return args

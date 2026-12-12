@@ -15,21 +15,34 @@ from pathlib import Path
 from threading import RLock
 from uuid import UUID, uuid4
 
+import httpx
 from dotenv import dotenv_values
+from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command, StateSnapshot
 from langsmith import tracing_context
 from pydantic import ValidationError
 
+from scout.adzuna import Adzuna, ProbeError
 from scout.graph import IntakeState, build_graph
 from scout.intake import Clarification, IntakeError, IntakeModel, configured_intake
+from scout.probe import gemini, measured
+from scout.search import SearchDependencies, SearchLimits
+from scout.settings import Settings, SettingsError
 
 
 class IntakeRunner:
-    def __init__(self, model: IntakeModel, saver: BaseCheckpointSaver[str]) -> None:
-        self.graph = build_graph(model, saver)
+    def __init__(
+        self,
+        model: IntakeModel,
+        saver: BaseCheckpointSaver[str],
+        search: SearchDependencies | None = None,
+    ) -> None:
+        self.graph = build_graph(model, saver, search)
+        self._search_enabled = search is not None
         self._lock = RLock()
 
     @staticmethod
@@ -82,6 +95,22 @@ class IntakeRunner:
                     self.config(thread_id),
                 )
 
+    def search(self, thread_id: str) -> None:
+        with self._lock:
+            snapshot = self.inspect(thread_id)
+            if snapshot.values.get("summary"):
+                return
+            if snapshot.values.get("search_requested"):
+                raise IntakeError("An interrupted search may have used quota. Start a new run.")
+            if snapshot.next or snapshot.values.get("status") != "ready":
+                raise IntakeError("Complete clarification before starting a search")
+            if not self._search_enabled:
+                raise IntakeError("Live search access was not configured")
+            config = self.config(thread_id)
+            config["recursion_limit"] = 100
+            with tracing_context(enabled=False):
+                self.graph.invoke({"search_requested": True}, config)
+
 
 @contextmanager
 def resume_lock(db: Path) -> Iterator[None]:
@@ -112,12 +141,45 @@ def local_model() -> IntakeModel:
 def register_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     start = subparsers.add_parser("start", help="interpret a hiring request with Gemini")
     start.add_argument("request")
-    for command in ("inspect", "resume", "plan"):
+    for command in ("inspect", "resume", "plan", "summary"):
         parser = subparsers.add_parser(command, help=f"{command.capitalize()} an intake run")
         parser.add_argument("thread_id")
         if command == "resume":
             parser.add_argument("--question-id", required=True)
             parser.add_argument("--answer", required=True)
+    search = subparsers.add_parser("search", help="search a validated plan using live providers")
+    search.add_argument("thread_id")
+    search.add_argument("--live", action="store_true", required=True)
+    search.add_argument("--http-budget", type=int, choices=range(1, 17), default=16)
+    search.add_argument("--pages-per-round", type=int, choices=range(1, 7), default=1)
+    search.add_argument("--page-budget", type=int, choices=range(1, 13), default=12)
+    search.add_argument("--retries", type=int, choices=range(3), default=2)
+
+
+@contextmanager
+def live_search(limits: SearchLimits) -> Iterator[SearchDependencies]:
+    settings = Settings.from_env()
+    try:
+        model = gemini(settings)
+    except Exception:
+        raise IntakeError("Could not initialize the configured Gemini model") from None
+
+    def select(tool: BaseTool, prompt: str) -> AIMessage:
+        message = measured("search tool selection", lambda: model.bind_tools([tool]).invoke(prompt))
+        if not isinstance(message, AIMessage):
+            raise ProbeError("Gemini returned an invalid message")
+        return message
+
+    with httpx.Client(
+        timeout=15,
+        transport=httpx.HTTPTransport(retries=0),
+        trust_env=False,
+    ) as client:
+        yield SearchDependencies(
+            Adzuna(client, settings.adzuna_app_id, settings.adzuna_app_key, lambda: None),
+            select,
+            limits,
+        )
 
 
 def run_command(args: argparse.Namespace) -> int:
@@ -140,23 +202,51 @@ def run_command(args: argparse.Namespace) -> int:
             if args.command == "resume":
                 with resume_lock(db):
                     runner.resume(thread_id, args.question_id, args.answer)
+            if args.command == "search":
+                with resume_lock(db):
+                    snapshot = runner.inspect(thread_id)
+                    if not snapshot.values.get("summary"):
+                        if snapshot.values.get("search_requested"):
+                            raise IntakeError(
+                                "An interrupted search may have used quota. Start a new run."
+                            )
+                        if snapshot.next or snapshot.values.get("status") != "ready":
+                            raise IntakeError("Complete clarification before starting a search")
+                        limits = SearchLimits(
+                            pages_per_round=args.pages_per_round,
+                            pages_total=args.page_budget,
+                            http_attempts=args.http_budget,
+                            retries=args.retries,
+                        )
+                        with live_search(limits) as providers:
+                            IntakeRunner(invoke, saver, providers).search(thread_id)
             state = runner.inspect(thread_id).values
-            print(f"Thread: {thread_id}\nStatus: {state['status']}")
+            status = "searched" if state.get("summary") else state["status"]
+            print(f"Thread: {thread_id}\nStatus: {status}")
             print(f"Trace: {' -> '.join(state.get('trace', []))}")
             if pending := state.get("pending"):
                 print(f"Question ID: {pending['question_id']}")
                 for question in pending["questions"]:
                     print(f"- {question}")
-            if plan := state.get("plan"):
+            if args.command in {"search", "summary"} or (
+                args.command == "inspect" and state.get("summary")
+            ):
+                if summary := state.get("summary"):
+                    print(json.dumps(summary, ensure_ascii=True, indent=2))
+                    return 2 if summary["outcome"] == "unavailable" else 0
+                print("No search summary is available.")
+            elif plan := state.get("plan"):
                 print(json.dumps(plan, ensure_ascii=True, indent=2))
             elif args.command == "plan":
                 print("No validated plan is available.")
             if issue := state.get("issue"):
                 print(issue)
             return 2 if state["status"] in {"failed", "unresolved"} else 0
-    except (IntakeError, OSError, sqlite3.Error) as error:
+    except (IntakeError, SettingsError, OSError, sqlite3.Error) as error:
         message = (
-            str(error) if isinstance(error, IntakeError) else "Could not access local checkpoint"
+            str(error)
+            if isinstance(error, (IntakeError, SettingsError))
+            else "Could not access local checkpoint"
         )
         print(message, file=sys.stderr)
         return 2

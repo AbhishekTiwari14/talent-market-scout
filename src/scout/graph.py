@@ -21,6 +21,7 @@ from scout.intake import (
     make_plan,
     resolve_geography,
 )
+from scout.search import SearchDependencies, SearchState, attach_search
 
 Status = Literal["intake", "waiting", "ready", "unresolved", "failed"]
 
@@ -34,18 +35,14 @@ class AnswerRecord(QuestionBatch):
     answer: str
 
 
-class IntakeState(TypedDict, total=False):
-    request: str
+class IntakeState(SearchState, total=False):
     as_of: str
-    intent: dict[str, object]
     pending: QuestionBatch | None
     reply: object
     history: list[AnswerRecord]
     rounds: int
-    plan: dict[str, object]
     status: Status
     issue: str
-    trace: list[str]
 
 
 def step(state: IntakeState, node: str) -> list[str]:
@@ -96,6 +93,7 @@ def interpret(model: IntakeModel, state: IntakeState) -> Intent:
 def build_graph(
     model: IntakeModel,
     saver: BaseCheckpointSaver[str],
+    search: SearchDependencies | None = None,
 ) -> CompiledStateGraph[IntakeState, None, IntakeState, IntakeState]:
     def intake(state: IntakeState) -> IntakeState:
         trace = step(state, "intake")
@@ -183,7 +181,12 @@ def build_graph(
     graph.add_node("merge_answer", merge_answer)
     graph.add_node("prepare_plan", prepare_plan)
     graph.add_node("unresolved", unresolved)
-    graph.add_edge(START, "intake")
+
+    def entry(state: IntakeState) -> Literal["intake", "prepare_search"]:
+        return "prepare_search" if state.get("search_requested") else "intake"
+
+    attach_search(graph, search)
+    graph.add_conditional_edges(START, entry)
     graph.add_conditional_edges("intake", route)
     graph.add_edge("prepare_questions", "await_answer")
     graph.add_edge("await_answer", "merge_answer")

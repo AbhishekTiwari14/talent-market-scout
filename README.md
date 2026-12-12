@@ -1,6 +1,6 @@
 # Talent Market Scout
 
-A local job market research tool with checkpointed hiring intake and an opt-in provider probe.
+A local job market research tool with checkpointed hiring intake and opt-in job searches.
 
 ## Requirements
 
@@ -57,6 +57,36 @@ and may lack the scope field. The plan's `role` is always the primary search tit
 
 The graph asks at most two rounds of clarification. `await_answer` can replay on resume,
 so the preceding node prepares all question text and the answer is merged in a separate node.
+
+## Search a validated plan
+
+```powershell
+uv run scout search "<thread-id>" --live --http-budget 1 --retries 0
+uv run scout summary "<thread-id>"
+uv run scout inspect "<thread-id>"
+uv run scout plan "<thread-id>"
+```
+
+The first command calls Gemini to select the tool arguments and permits one Adzuna HTTP
+attempt for this run. Start and resume use Gemini for intake and stop at the validated
+plan. Summary, inspect, and plan read the local checkpoint without provider calls.
+Repeating search on a completed thread displays the saved summary. Interrupted searches
+can have spent quota, so Scout requires a fresh run to try again.
+
+The default search policy allows one page of up to 50 postings per query, up to three
+logical queries, and up to 16 total HTTP attempts including retries. For a larger
+explicit target, `--pages-per-round 6` and `--page-budget 12` allow additional pages within
+the same query. Set the HTTP budget to fit the provider quota before invoking a search.
+A region is sent through the Adzuna region hierarchy, while nationwide search omits
+the location filter. Scope and explicit date limits are kept through broadening.
+
+Sufficiency counts unique postings with provisional title and scope evidence. Uncertain
+postings are kept separately. The summary reports query totals individually, successful
+sample counts, and incomplete coverage when a later page or query fails. The checkpoint
+also contains posting snippets and attribution fields, so keep the database local.
+
+## Graph
+
 The generated Mermaid diagram uses dashed edges for routing decisions.
 
 ```mermaid
@@ -66,28 +96,50 @@ config:
     curve: linear
 ---
 graph TD;
-    __start__([<p>__start__</p>]):::first
-    intake(intake)
-    prepare_questions(prepare_questions)
-    await_answer(await_answer)
-    merge_answer(merge_answer)
-    prepare_plan(prepare_plan)
-    unresolved(unresolved)
-    __end__([<p>__end__</p>]):::last
-    __start__ --> intake;
-    await_answer --> merge_answer;
-    intake -.-> __end__;
-    intake -.-> prepare_plan;
-    intake -.-> prepare_questions;
-    intake -.-> unresolved;
-    merge_answer -.-> __end__;
-    merge_answer -.-> intake;
-    prepare_questions --> await_answer;
-    prepare_plan --> __end__;
-    unresolved --> __end__;
-    classDef default fill:#f2f0ff,line-height:1.2
-    classDef first fill-opacity:0
-    classDef last fill:#bfb6fc
+	__start__([<p>__start__</p>]):::first
+	intake(intake)
+	prepare_questions(prepare_questions)
+	await_answer(await_answer)
+	merge_answer(merge_answer)
+	prepare_plan(prepare_plan)
+	unresolved(unresolved)
+	prepare_search(prepare_search)
+	choose_tool(choose_tool)
+	fetch_page(fetch_page)
+	deduplicate(deduplicate)
+	evaluate_relevance(evaluate_relevance)
+	next_page(next_page)
+	broaden(broaden)
+	summarize_search(summarize_search)
+	__end__([<p>__end__</p>]):::last
+	__start__ -.-> intake;
+	__start__ -.-> prepare_search;
+	await_answer --> merge_answer;
+	broaden --> choose_tool;
+	choose_tool -.-> fetch_page;
+	choose_tool -.-> summarize_search;
+	deduplicate --> evaluate_relevance;
+	evaluate_relevance -.-> broaden;
+	evaluate_relevance -.-> next_page;
+	evaluate_relevance -.-> summarize_search;
+	fetch_page -.-> deduplicate;
+	fetch_page -.-> summarize_search;
+	intake -.-> __end__;
+	intake -.-> prepare_plan;
+	intake -.-> prepare_questions;
+	intake -.-> unresolved;
+	merge_answer -.-> __end__;
+	merge_answer -.-> intake;
+	next_page --> fetch_page;
+	prepare_questions --> await_answer;
+	prepare_search -.-> choose_tool;
+	prepare_search -.-> summarize_search;
+	prepare_plan --> __end__;
+	summarize_search --> __end__;
+	unresolved --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
 ```
 
 ## Live feasibility probes
