@@ -1,6 +1,6 @@
 # Talent Market Scout
 
-A small Python foundation for a local-first job market research tool. Phase 0 establishes reproducible development tooling and offline checks; it makes no provider API calls.
+A local job market research tool with an opt-in Gemini and Adzuna feasibility probe.
 
 ## Requirements
 
@@ -13,7 +13,7 @@ uv sync --locked
 uv run scout --help
 ```
 
-Copy `.env.example` to `.env` and fill in credentials locally when integrations are implemented. `.env` is ignored by Git. Never paste credentials into source, issues, or logs.
+Copy `.env.example` to `.env` and fill in credentials locally for live probes. `.env` is ignored by Git. Never paste credentials into source, issues, or logs.
 
 Check local configuration without making network requests:
 
@@ -30,4 +30,16 @@ uv run mypy src
 uv run pytest -q
 ```
 
-Tests and CI use local fixtures only. Provider integrations and application features belong to later phases.
+Tests and CI use local fixtures only.
+
+## Live feasibility probes
+
+```powershell
+uv run scout probe --live --market bangalore
+uv run scout probe --live --market austin
+```
+
+Each probe checks whether `SCOUT_MODEL` emits a valid search tool call before contacting
+Adzuna. It requests one page of up to 20 postings and uses up to two posting snippets for
+Gemini schema checks. Request reservations persist under `runs/p1-adzuna-budget/`;
+the three-slot limit includes failed requests. The remaining slot is for diagnostics.

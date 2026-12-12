@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from scout.settings import Settings, SettingsError
 
@@ -12,15 +14,36 @@ from scout.settings import Settings, SettingsError
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scout",
-        description="Talent Market Scout foundation. No provider calls are made by this command.",
+        description="Talent Market Scout. Provider calls require an explicit live probe.",
     )
     subparsers = parser.add_subparsers(dest="command")
     subparsers.add_parser("config-check", help="validate locally configured provider credentials")
+    probe = subparsers.add_parser("probe", help="check Gemini and Adzuna feasibility")
+    probe.add_argument("--live", action="store_true", required=True)
+    probe.add_argument(
+        "--market", choices=("bangalore", "austin", "bengaluru"), default="bangalore"
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "probe":
+        from scout.adzuna import ProbeError
+        from scout.probe import RequestBudget, run_probe
+
+        budget = RequestBudget(Path("runs/p1-adzuna-budget"))
+        previous = logging.root.manager.disable
+        logging.disable(sys.maxsize)
+        try:
+            run_probe(Settings.from_env(), args.market, budget)
+        except (ProbeError, SettingsError) as error:
+            print(error, file=sys.stderr)
+            return 2
+        finally:
+            logging.disable(previous)
+            print(f"Adzuna request slots consumed by this probe: {budget.consumed}")
+        return 0
     if args.command == "config-check":
         try:
             settings = Settings.from_env()
