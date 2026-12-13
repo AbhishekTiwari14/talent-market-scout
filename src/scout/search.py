@@ -57,6 +57,7 @@ class SearchDependencies:
     select: Selector
     analysis: AnalysisDependencies
     limits: SearchLimits = SearchLimits()
+    provenance: Literal["adzuna", "synthetic", "unknown"] = "unknown"
 
 
 class ActiveQuery(TypedDict):
@@ -101,6 +102,7 @@ class SearchState(AnalysisState, total=False):
     request: str
     intent: dict[str, object]
     search_requested: bool
+    source_provenance: Literal["adzuna", "synthetic", "unknown"]
     active_query: ActiveQuery
     pending_call: PendingCall | None
     search_history: list[SearchRound]
@@ -254,6 +256,7 @@ def attach_search(
         except ValidationError:
             return {"termination": "unsupported_search_scope", "trace": trace}
         return {
+            "source_provenance": deps.provenance,
             "active_query": active,
             "search_round": 1,
             "page_number": 1,

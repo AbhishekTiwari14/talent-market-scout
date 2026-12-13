@@ -6,7 +6,9 @@ import hashlib
 import json
 import re
 from decimal import Decimal
+from itertools import permutations
 from typing import TYPE_CHECKING, Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
@@ -193,8 +195,14 @@ class ReportingPeriod(BriefSchema):
 
 
 class Attribution(BriefSchema):
-    name: Literal["The Adzuna API", "Synthetic fixture"]
+    name: Literal["The Adzuna API", "Synthetic fixture", "Source unverified"]
     url: Literal["https://www.adzuna.co.uk/"] | None
+
+    @model_validator(mode="after")
+    def check_source(self) -> Attribution:
+        if (self.name == "The Adzuna API") != (self.url is not None):
+            raise ValueError("Attribution name and link disagree")
+        return self
 
 
 class MarketBrief(BriefSchema):
@@ -215,7 +223,7 @@ class MarketBrief(BriefSchema):
 
     @model_validator(mode="after")
     def integrity(self) -> MarketBrief:
-        if any(not re.fullmatch(r"[^.!?]+[.!?]", sentence) for sentence in self.executive_summary):
+        if any(not _one_sentence(sentence) for sentence in self.executive_summary):
             raise ValueError("Each executive summary item must be one sentence")
         facts = {item.id: item for item in self.insights}
         required = {
@@ -360,7 +368,7 @@ def display_value(fact: MarketFact) -> str:
     if fact.value is None:
         return "Unavailable"
     if fact.unit == "share":
-        return f"{fact.numerator_n}/{fact.denominator_n} ({fact.value:.0%})"
+        return f"{fact.numerator_n}/{fact.denominator_n} ({percentage(fact.value)})"
     if fact.unit.endswith("/year"):
         currency = fact.unit.split("/")[0]
         return money(fact.value, currency)
@@ -371,7 +379,169 @@ def money(value: Decimal, currency: str) -> str:
     return f"{'₹' if currency == 'INR' else currency + ' '}{value:,.0f}"
 
 
+_ABBREVIATION = re.compile(
+    r"(?i)\b(?:e\.g|i\.e|vs|etc|mr|mrs|ms|dr|prof|jr|sr|inc|ltd|st)\."
+    r"|\b(?:[A-Z]\.){2,}|\b[A-Z]\.(?=\s+[A-Z][a-z])"
+)
+_SENTENCE_BREAK = re.compile(r"[.!?][\"??')\]]*\s+")
+
+
+def _one_sentence(sentence: str) -> bool:
+    if not sentence or sentence[-1] not in ".!?" or "\n" in sentence or "\r" in sentence:
+        return False
+    body = _ABBREVIATION.sub(lambda match: match[0].replace(".", ""), sentence[:-1])
+    return bool(body.strip()) and not _SENTENCE_BREAK.search(body)
+
+
+def _summary_label(value: str) -> str:
+    value = " ".join(clean(value).split()).rstrip(" .!?")
+    return _SENTENCE_BREAK.sub(", ", value)
+
+
+def percentage(value: Decimal) -> str:
+    if value in (0, 1):
+        return f"{value:.0%}"
+    rounded = f"{value:.1%}"
+    if rounded == "0.0%":
+        return "<0.1%"
+    if rounded == "100.0%":
+        return ">99.9%"
+    return rounded.replace(".0%", "%")
+
+
+def quantity(count: int, singular: str, plural: str | None = None) -> str:
+    return f"{count:,} {singular if count == 1 else plural or singular + 's'}"
+
+
 def _summary(metrics: MarketMetrics, plan: NarrativePlan) -> tuple[str, ...]:
+    findings, scope = metrics.findings, metrics.evidence.plan
+    facts = findings.facts
+    count = facts["relevant"].support_n
+    market = f"{_summary_label(scope.role)} in {_summary_label(scope.location or scope.country)}"
+    if not count:
+        result = (
+            "returned zero postings"
+            if metrics.evidence.search_outcome == "zero_results"
+            else ("verified zero relevant postings")
+        )
+        return (
+            f"The search for {market} {result}.",
+            "Try nearby locations or closely related titles to collect usable hiring evidence.",
+        )
+
+    unique = facts["unique"].support_n
+    employers = int(facts["distinct_employers"].value or 0)
+    recent = facts["recency"]
+    scope_hint = "In the capped sample for" if findings.search_completeness == "capped" else "For"
+    demand = (
+        f"{scope_hint} {market}, {count:,} of {quantity(unique, 'ad')} reviewed matched the search"
+    )
+    breadth = f" across {quantity(employers, 'known employer')}" if employers else ""
+    activity = (
+        f"{quantity(recent.numerator_n, 'ad')} posted in the last week"
+        if recent.numerator_n
+        else ""
+    )
+    if activity and plan.emphasis[0] == "recency":
+        demand += f"{breadth}, including {activity}."
+    elif activity:
+        demand += f"{breadth}, with {activity}."
+    else:
+        demand += breadth + "."
+
+    skills = [facts[key] for key in plan.skills[:2]]
+    if len(skills) == 2 and skills[0].support_n == skills[1].support_n:
+        names = " and ".join(_summary_label(fact.label) for fact in skills)
+        skills_line = f"{names} each appeared in {quantity(skills[0].support_n, 'ad')}."
+    elif skills:
+        skills_line = (
+            "Observed skills included "
+            + " and ".join(
+                f"{_summary_label(fact.label)} ({quantity(fact.support_n, 'ad')})"
+                for fact in skills
+            )
+            + "."
+        )
+    elif findings.search_completeness == "capped":
+        skills_line = "The search reached its collection limit, so the counts describe a sample."
+    elif not findings.skills:
+        skills_line = "The available snippets supplied no verified skills."
+    else:
+        skills_line = "Confirm the essential skills with the hiring team."
+
+    disclosed = facts["disclosure"].numerator_n or 0
+    strict = facts["strict_comparable"].support_n
+    if "strict_median" in plan.emphasis and strict > 1 and "strict_median" in facts:
+        median = facts["strict_median"]
+        pay = (
+            f"The median annual pay was {display_value(median)} across "
+            f"{quantity(strict, 'comparable ad')}."
+        )
+    elif not disclosed:
+        pay = "The sample contained no verified pay disclosures."
+    elif not strict:
+        unknown = sum(
+            "unknown_currency" in row.pay.exclusions
+            for row in metrics.evidence.postings.values()
+            if row.status == "relevant" and row.pay.advertised is not None
+        )
+        detail = (
+            "currency was unverified"
+            if unknown == disclosed
+            else "the pay could not be compared reliably"
+        )
+        pay = f"Pay was disclosed in {quantity(disclosed, 'ad')}, but {detail}."
+    else:
+        comparable = quantity(strict, "strictly comparable annual figure")
+        pay = f"{quantity(disclosed, 'ad')} disclosed pay, with {comparable}."
+
+    secondary = (
+        (pay, skills_line)
+        if plan.emphasis[0] in ("disclosure", "strict_median")
+        else (skills_line, pay)
+    )
+    return (demand, *secondary)
+
+
+def _attribution(state: IntakeState, metrics: MarketMetrics, *, legacy: bool) -> Attribution:
+    evidence = metrics.evidence
+    provider = Attribution(name=metrics.source, url=metrics.source_url)
+    synthetic = Attribution(name="Synthetic fixture", url=None)
+    if legacy:
+        return (
+            provider
+            if evidence.queries
+            or any(
+                row.origins and key.startswith("adzuna:") for key, row in evidence.postings.items()
+            )
+            else synthetic
+        )
+    provenance = state.get("source_provenance")
+    if provenance == "synthetic":
+        return synthetic
+    if provenance == "adzuna":
+        return provider
+    # Older provider checkpoints predate the marker. Retained provider-owned
+    # posting URLs supply corroboration beyond the shape of a query or ID.
+    hosts = {
+        "www.adzuna.com",
+        "www.adzuna.in",
+        "www.adzuna.co.uk",
+        "adzuna.com",
+        "adzuna.in",
+        "adzuna.co.uk",
+    }
+    if provenance is None and any(
+        urlsplit(origin.url).hostname in hosts
+        for row in evidence.postings.values()
+        for origin in row.origins
+        if origin.url
+    ):
+        return provider
+    return Attribution(name="Source unverified", url=None)
+
+
+def _legacy_summary(metrics: MarketMetrics, plan: NarrativePlan) -> tuple[str, ...]:
     facts = metrics.findings.facts
     count = int(facts["relevant"].value or 0)
     if metrics.evidence.search_outcome == "zero_results":
@@ -412,6 +582,8 @@ def build_brief(
     plan: NarrativePlan,
     mode: Mode,
     reason: Literal["invalid_selection", "writer_unavailable", "writer_budget"] | None = None,
+    *,
+    legacy: bool = False,
 ) -> MarketBrief:
     findings, evidence = metrics.findings, metrics.evidence
     outlook = findings.outlook
@@ -466,8 +638,8 @@ def build_brief(
         QueryNote(
             number=query.number,
             change=clean(query.change),
-            title=query.args.title,
-            location=query.args.location,
+            title=clean(query.args.title),
+            location=clean(query.args.location) if query.args.location else None,
             country=query.args.country,
             geographic_scope=query.args.geographic_scope,
             window_days=query.args.max_days_old,
@@ -490,7 +662,12 @@ def build_brief(
         limitations.append("No skills were verified in the available posting snippets.")
     partial = sum(row.partial for row in evidence.postings.values())
     if partial:
-        limitations.append(f"{partial} posting analyses had incomplete fields.")
+        analyses = quantity(partial, "posting analysis", "posting analyses")
+        limitations.append(
+            f"{partial} posting analyses had incomplete fields."
+            if legacy
+            else f"{analyses} had incomplete fields."
+        )
     exclusions: dict[str, list[str]] = {}
     for key, row in evidence.postings.items():
         if row.status == "relevant":
@@ -504,10 +681,7 @@ def build_brief(
     duplicate = findings.facts["duplicates"].value
     return MarketBrief(
         schema_version="1.0",
-        source=Attribution(name=metrics.source, url=metrics.source_url)
-        if evidence.queries
-        or any(row.origins and key.startswith("adzuna:") for key, row in evidence.postings.items())
-        else Attribution(name="Synthetic fixture", url=None),
+        source=_attribution(state, metrics, legacy=legacy),
         role=clean(search_plan.role),
         location=clean(search_plan.location) if search_plan.location else None,
         country=search_plan.country,
@@ -517,7 +691,7 @@ def build_brief(
             requested_days=search_plan.window_days,
             executed_windows=tuple(dict.fromkeys(q.window_days for q in queries if q.window_days)),
         ),
-        executive_summary=_summary(metrics, plan),
+        executive_summary=_legacy_summary(metrics, plan) if legacy else _summary(metrics, plan),
         insights=tuple(insights),
         recommendations=Recommendations(
             title=clean(suggested.title),
@@ -592,4 +766,39 @@ def build_brief(
         ),
         limitations=tuple(dict.fromkeys(limitations)),
         evidence_index=evidence_index,
+    )
+
+
+def verify_brief(state: IntakeState, metrics: MarketMetrics, brief: MarketBrief) -> MarketBrief:
+    """Compare the completed projection to independently retained checkpoint inputs."""
+    mode, reason = brief.run_notes.generation_mode, brief.run_notes.fallback_reason
+    plans: tuple[NarrativePlan, ...]
+    if saved := state.get("brief_plan"):
+        plans = (NarrativePlan.model_validate_json(saved),)
+        legacy = False
+    else:
+        # P6 persisted the chosen skills but not the emphasis. Its small,
+        # bounded catalogue allows all legal historical summaries to be checked.
+        default = default_plan(metrics)
+        skills = brief.recommendations.skills
+        base = default.model_copy(
+            update={
+                "skills": skills,
+                "skills_action": "emphasize_skills" if skills else "validate_requirements",
+            }
+        )
+        keys = eligible_emphases(metrics)
+        plans = tuple(
+            base.model_copy(update={"emphasis": emphasis})
+            for size in (1, 2)
+            for emphasis in permutations(keys, size)
+        )
+        if mode != "gemini":
+            plans = (default,)
+        legacy = True
+    for plan in plans:
+        if build_brief(state, metrics, plan, mode, reason, legacy=legacy) == brief:
+            return brief
+    raise IntakeError(
+        "Completed brief disagrees with the checkpoint evidence or narrative selection."
     )

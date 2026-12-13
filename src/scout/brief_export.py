@@ -5,173 +5,258 @@ from __future__ import annotations
 import html
 import re
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from uuid import UUID
+from shutil import rmtree
+from uuid import UUID, uuid4
 
-from scout.brief import Insight, MarketBrief, display_value, money
+from scout.brief import MarketBrief, clean, display_value, money, quantity
 from scout.intake import IntakeError
 
-_PUNCTUATION = re.compile(r"([\\`*_{}\[\]()<>#+.!|~:$@=\-])")
+_MARKUP = re.compile(r"([\\`*_\[\]|~])")
+_BLOCK_MARKER = re.compile(r"^(?:[-+#=]|\d+[.)])(?=\s|$)")
+_STOP = {
+    "http_budget": "search request limit reached",
+    "page_budget": "page limit reached",
+    "target_reached": "posting target reached",
+    "scope_exhausted": "planned search exhausted",
+    "provider_error": "provider interrupted the search",
+    "rate_limited": "provider rate limit reached",
+    "authentication": "provider authentication failed",
+}
+_PAY_LIMITS = {
+    "unknown_currency": "unverified currency",
+    "ambiguous_currency": "ambiguous currency",
+    "conflicting_currency": "conflicting currencies",
+    "currency_mismatch": "a different currency",
+    "unknown_period": "an unclear pay period",
+    "conflicting_compensation": "conflicting pay figures",
+}
 
 
 def markdown_text(value: str) -> str:
-    inline = " ".join(value.split())
-    return _PUNCTUATION.sub(r"\\\1", html.escape(inline, quote=False).replace("&gt;", "&#62;"))
+    inline = " ".join(clean(value).split())
+    escaped = _MARKUP.sub(r"\\\1", html.escape(inline, quote=False)).replace("@", "&#64;")
+    if _BLOCK_MARKER.match(escaped):
+        at = next(i for i, char in enumerate(escaped) if not char.isdigit())
+        escaped = escaped[:at] + "\\" + escaped[at:]
+    return escaped
 
 
 def render_markdown(brief: MarketBrief) -> str:
     facts = {item.id: item for item in brief.insights}
-    location = brief.location or brief.country
+    refs: dict[str, str] = {}
+
+    def ref(key: str) -> str:
+        return refs.setdefault(key, f"E{len(refs) + 1}")
+
+    def support(key: str) -> str:
+        fact = facts[key]
+        return f"{fact.confidence.level} (n={fact.support_n}, {ref(key)})"
+
+    def row(key: str, label: str | None = None) -> str:
+        fact = facts[key]
+        name, value = markdown_text(label or fact.label), markdown_text(display_value(fact))
+        return f"| {name} | {value} | {support(key)} |"
+
+    location = markdown_text(brief.location or brief.country)
     as_of = brief.reporting_period.as_of
-    when = as_of.strftime("%Y-%m-%d UTC") if as_of else "reference date unavailable"
-    scope = brief.geographic_scope or "scope unavailable"
+    when = as_of.strftime("%Y-%m-%d UTC") if as_of else "Reference date unavailable"
+    scope = brief.geographic_scope.title() if brief.geographic_scope else "Scope unavailable"
+    period = brief.reporting_period
+    windows = ", ".join(map(str, period.executed_windows))
+    window_note = (
+        f" · Executed windows {windows} days"
+        if period.executed_windows and period.executed_windows != (period.requested_days,)
+        else ""
+    )
+    notes, counts, rec = brief.run_notes, brief.run_notes.counts, brief.recommendations
+    pay = rec.salary
+    title = markdown_text(rec.title)
+    title_note = (
+        f"Observed title · {support(rec.title_fact)}" if rec.title_fact else "Requested title"
+    )
+    if pay.band and pay.currency:
+        low, high = (
+            markdown_text(money(value, pay.currency)) for value in (pay.band.low, pay.band.high)
+        )
+        pay_text = f"{low}–{high} per year"
+        pay_text += (
+            f" ({', '.join(ref(key) for key in pay.band.facts)}). Confirm role level and pay basis."
+        )
+    else:
+        pay_text = "No starting band recommended. " + markdown_text(pay.next_action)
+    skills = ", ".join(f"{markdown_text(facts[key].label)} ({ref(key)})" for key in rec.skills)
+    skill_text = (
+        f"Prioritize {skills} where they match the role."
+        if skills
+        else "Confirm essential skills with the hiring team."
+    )
+    outlook = brief.outlook
+    placeholder = outlook.reason.startswith("Insufficient evidence")
+    explanation = (
+        "Insufficient evidence to assess competition."
+        if placeholder
+        else markdown_text(outlook.reason)
+    )
+    outlook_keys = (
+        ("relevant", "recency", "distinct_employers") if counts.relevant else ("relevant",)
+    )
+    outlook_refs = " · " + ", ".join(ref(key) for key in outlook_keys)
     lines = [
-        f"# {markdown_text(brief.role)} — {markdown_text(location)}",
+        f"# {markdown_text(brief.role)} — {location}",
         "",
-        f"{scope.title()} scope · {brief.reporting_period.requested_days}-day request · {when}",
+        f"{when} · {scope} · {period.requested_days}-day search{window_note}",
         "",
         "## Executive summary",
         "",
         " ".join(map(markdown_text, brief.executive_summary)),
         "",
-        "## Market insights",
+        "## Hiring recommendations",
+        "",
+        f"- **Title** · {title} ({title_note}).",
+        f"- **Starting pay** · {pay_text}",
+        f"- **Skills** · {skill_text}",
+        "",
+        "## Hiring outlook",
+        "",
+        f"**{outlook.label}** · {outlook.confidence.level} confidence"
+        f"{' placeholder' if placeholder else ''}{outlook_refs}. {explanation}",
+        "Candidate supply and time-to-hire are unmeasured.",
     ]
-    refs: dict[str, str] = {}
 
-    def measure(fact: Insight) -> str:
-        if fact.id not in refs:
-            refs[fact.id] = f"E{len(refs) + 1}"
-        confidence = markdown_text(fact.confidence.explanation)
-        label = markdown_text(fact.label)
-        qualifiers = " ".join(map(markdown_text, fact.caveats)) if fact.metric != "skill" else ""
-        return (
-            f"- **{label}** · {markdown_text(display_value(fact))} · "
-            f"{fact.confidence.level} confidence ({refs[fact.id]}). {confidence}"
-            + (f" {qualifiers}" if qualifiers else "")
+    if counts.relevant:
+        lines.extend(
+            [
+                "",
+                "## Supporting market observations",
+                "",
+                "| Observation | Result | Confidence · support · evidence |",
+                "| --- | ---: | --- |",
+                row("relevant", "Matching ads"),
+                row("distinct_employers", "Known employers"),
+                row("recency", "Posted in the past week (dated ads)"),
+                row("date_coverage", "Ads with a valid date"),
+                row("employer_coverage", "Ads with a known employer"),
+            ]
         )
+        for key, label in (
+            ("relevant_geo_local", "Local"),
+            ("relevant_geo_multi_location", "Multi-location"),
+            ("relevant_geo_eligible_remote", "Eligible remote"),
+            ("relevant_geo_unresolved", "Location unresolved"),
+        ):
+            if facts[key].support_n:
+                lines.append(row(key, label))
+        lines.append(row("disclosure", "Ads disclosing pay"))
 
-    for section, heading in (
-        ("demand", "Demand"),
-        ("compensation", "Compensation"),
-        ("skills", "Skills"),
-    ):
-        lines.extend(["", f"### {heading}", ""])
-        if section == "compensation":
-            currency = brief.recommendations.salary.currency or "unverified"
-            lines.extend([f"Reporting basis is {currency} per year.", ""])
+        def pay_view(prefix: str) -> dict[str, dict[str, object]]:
+            return {
+                key.removeprefix(prefix): fact.model_dump(
+                    exclude={"id", "metric", "label", "caveats"}
+                )
+                for key, fact in facts.items()
+                if key.startswith(prefix)
+            }
+
+        same_pay = pay_view("strict_") == pay_view("contextual_")
+        for basis in ("strict",) if same_pay else ("strict", "contextual"):
+            label = "Comparable pay" if same_pay else f"{basis.title()} comparable pay"
+            lines.append(row(f"{basis}_coverage", label))
+            for stat, name in (
+                ("observation", "Annual observation"),
+                ("p25", "Annual P25"),
+                ("median", "Annual median"),
+                ("p75", "Annual P75"),
+            ):
+                key = f"{basis}_{stat}"
+                if key in facts:
+                    lines.append(row(key, name if same_pay else f"{basis.title()} {name}"))
         for fact in brief.insights:
-            if fact.section != section or fact.id == "suggested_title":
-                continue
-            if section == "demand" and fact.id.startswith("relevant_geo_") and not fact.value:
-                continue
-            if section == "compensation" and fact.id in {
-                "advertised_pay",
-                "strict_comparable",
-                "contextual_comparable",
-            }:
-                continue  # The corresponding rate includes the numerator and denominator.
-            if section == "compensation" and fact.id.startswith(("strict_", "contextual_")):
-                if fact.id.endswith(("_p25", "_median", "_p75", "_observation")):
-                    label = "Strict" if fact.id.startswith("strict_") else "Contextual"
-                    fact = fact.model_copy(update={"label": f"{label} {fact.label}"})
-            lines.append(measure(fact))
-        if section == "skills":
-            lines.extend(["", "An unmentioned skill has unknown status in a partial snippet."])
-    rec = brief.recommendations
-    title_note = markdown_text(rec.title_reason)
-    if rec.title_fact:
-        title_fact = facts[rec.title_fact]
-        refs[rec.title_fact] = f"E{len(refs) + 1}"
-        title_note += f" {title_fact.support_n} supporting ads ({refs[rec.title_fact]})."
-    pay = rec.salary
-    if pay.band and pay.currency:
-        pay_text = (
-            f"{money(pay.band.low, pay.currency)}–{money(pay.band.high, pay.currency)} per year"
-        )
-        pay_text += " (" + ", ".join(refs[key] for key in pay.band.facts) + ")"
-    else:
-        pay_text = "No starting band recommended"
-    names = ", ".join(markdown_text(facts[key].label) for key in rec.skills)
-    lines.extend(
-        [
-            "",
-            "## Hiring recommendations",
-            "",
-            f"- **Title** · {markdown_text(rec.title)}. {title_note}",
-            f"- **Starting pay** · {pay_text}. "
-            f"{markdown_text(pay.reason)} {markdown_text(pay.next_action)}",
-            f"- **Skills** · {names + '. ' if names else ''}{markdown_text(rec.skills_guidance)}",
-            "",
-            "## Hiring outlook",
-            "",
-            f"**{brief.outlook.label}** · {brief.outlook.confidence.level} confidence. "
-            f"{markdown_text(brief.outlook.reason)}",
-            "",
-            "Demand-pressure proxy from ads. Candidate supply and time-to-hire are unmeasured.",
-            "",
-            "## Run notes and limitations",
-            "",
+            if fact.metric == "skill":
+                lines.append(row(fact.id))
+        employers = [
+            f"{markdown_text(fact.label)} ({support(fact.id)})"
+            for fact in brief.insights
+            if fact.metric == "employer"
         ]
-    )
-    notes, counts = brief.run_notes, brief.run_notes.counts
-    if notes.original_request is not None:
-        lines.append(f"- Request · {markdown_text(notes.original_request)}")
-    else:
-        lines.append("- Original request unavailable.")
-    if notes.clarification_status == "answered":
-        for item in notes.clarifications:
-            questions = " / ".join(map(markdown_text, item.questions))
-            lines.append(f"- Clarification · {questions} → {markdown_text(item.answer)}")
-    else:
+        if employers:
+            lines.extend(["", "Employers appearing most often · " + ", ".join(employers) + "."])
+        lines.extend(
+            [
+                "",
+                "Support (n) counts ads used to assess each measure.",
+            ]
+        )
         lines.append(
-            "- No clarification was needed."
-            if notes.clarification_status == "none_needed"
-            else "- Clarification history unavailable."
+            "Disclosure counts any verified advertised pay. Comparable pay uses a common "
+            "currency and annual basis."
         )
-    fetched = counts.fetched if counts.fetched is not None else "unavailable"
-    rejected = counts.rejected if counts.rejected is not None else "unavailable"
-    duplicate = counts.duplicate if counts.duplicate is not None else "unavailable"
-    lines.extend(
-        [
-            f"- Target {counts.target} · fetched {fetched} · unique {counts.unique} · analysed "
-            f"{counts.analysed} · relevant {counts.relevant} · uncertain {counts.uncertain} · "
-            f"irrelevant {counts.irrelevant} · failed {counts.failed}.",
-            f"- Search coverage {notes.coverage} · stop reason "
-            f"{markdown_text((notes.termination or 'unavailable').replace('_', ' '))}.",
-        ]
-    )
-    lines.append(f"- Rejected {rejected} · duplicates {duplicate}.")
-    if notes.recency_cutoff:
-        lines.append(f"- Seven-day recency cutoff · {notes.recency_cutoff:%Y-%m-%d %H:%M UTC}.")
-    if notes.assumptions:
-        lines.append(f"- Plan assumptions · {' / '.join(map(markdown_text, notes.assumptions))}")
+        if not same_pay:
+            lines.append("Contextual pay can include currency inferred from the posting's market.")
+        if reasons := sorted(
+            {_PAY_LIMITS[key] for key in notes.salary_exclusions if key in _PAY_LIMITS}
+        ):
+            lines.append("Pay exclusions include " + ", ".join(reasons) + ".")
+        if any(fact.metric == "skill" for fact in brief.insights):
+            lines.append("An unmentioned skill has unknown status in a partial snippet.")
+
+    lines.extend(["", "## Run notes and limitations", ""])
+    stop = _STOP.get(notes.termination or "")
+    coverage = f"- Search coverage was {notes.coverage}"
+    lines.append(coverage + (f" ({stop})." if stop else "."))
+    if counts.unique:
+        reviewed = quantity(counts.unique, "unique ad")
+        other = ", ".join(
+            f"{count:,} {label}"
+            for count, label in (
+                (counts.uncertain, "uncertain"),
+                (counts.irrelevant, "out of scope"),
+                (counts.failed, "analysis failed"),
+            )
+            if count
+        )
+        lines.append(
+            f"- Reviewed {reviewed} against a target of {counts.target:,}."
+            + (f" Other ads reviewed: {other}." if other else "")
+        )
+    if notes.clarifications:
+        answers = " / ".join(markdown_text(item.answer) for item in notes.clarifications)
+        lines.append(f"- Scope confirmed by clarification · {answers}")
     if notes.queries:
-        lines.append("- Provider totals below are per-query estimates. Searches can overlap.")
-        for query in notes.queries:
-            pages = ", ".join(
-                f"page {page.page} fetched {page.fetched}, provider estimate "
-                f"{page.provider_total if page.provider_total is not None else 'unavailable'}"
-                for page in query.pages
-            )
+        query = notes.queries[0]
+        estimates = [page.provider_total for page in query.pages if page.provider_total is not None]
+        if estimates and brief.source.url:
+            estimate = quantity(estimates[0], "match", "matches")
+            lines.append(f"- Provider estimate for the first query · {estimate}.")
+        if len(notes.queries) > 1:
             lines.append(
-                f"  - {markdown_text(query.title)} · {query.window_days or 'unavailable'} days · "
-                f"{markdown_text(query.change)} · {pages or 'no page fetched'}."
+                f"- Executed {len(notes.queries)} queries. Query changes are listed in the JSON."
             )
-    lines.extend(f"- {markdown_text(item)}" for item in brief.limitations)
-    if notes.salary_exclusions:
-        lines.append("- Salary exclusions are indexed by reason in the JSON audit.")
-    if notes.fallback_reason:
-        lines.append(f"- Grounded fallback · {notes.fallback_reason.replace('_', ' ')}.")
+    if counts.relevant:
+        lines.append(
+            "- Confidence applies to the observed ads. An ad can cover multiple vacancies."
+        )
+        lines.extend(
+            f"- {markdown_text(item)}"
+            for item in brief.limitations
+            if not item.startswith(
+                ("Observed advertisements", "Search completeness", "Verified sample fell short")
+            )
+        )
     lines.extend(["", "## Evidence and attribution", ""])
-    lines.append("References resolve to supporting and eligible posting sets in `brief.json`.")
-    lines.append("")
-    lines.append(" · ".join(f"{ref} `{key}`" for key, ref in refs.items()))
+    if refs:
+        lines.extend(
+            [
+                "See `brief.json` for supporting ads, denominators and confidence details.",
+                "",
+                ", ".join(f"{value}=`{key}`" for key, value in refs.items()),
+                "",
+            ]
+        )
     lines.extend(
         [
-            "",
             f"Source · [{brief.source.name}]({brief.source.url})"
             if brief.source.url
-            else "Source · Synthetic fixture",
+            else f"Source · {brief.source.name}",
             "",
         ]
     )
@@ -196,11 +281,15 @@ def export_brief(brief: MarketBrief, root: Path, thread_id: str) -> Path:
         ):
             return target
         raise IntakeError("Export directory already contains a different or incomplete brief")
-    # The sibling directory is only made visible under the run ID after both writes succeed.
-    with TemporaryDirectory(prefix=".brief-", dir=root) as scratch:
-        staging = Path(scratch) / "pair"
-        staging.mkdir()
+    # Create the staging directory directly under root so its ACL is inherited
+    # from the export parent on Windows, then publish both files atomically.
+    staging = root / f".brief-{uuid4()}"
+    staging.mkdir()
+    try:
         (staging / "brief.json").write_text(data, encoding="utf-8", newline="\n")
         (staging / "brief.md").write_text(markdown, encoding="utf-8", newline="\n")
         staging.rename(target)
+    finally:
+        if staging.exists():
+            rmtree(staging)
     return target

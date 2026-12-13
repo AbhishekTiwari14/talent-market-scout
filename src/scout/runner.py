@@ -31,11 +31,11 @@ from pydantic import ValidationError
 from scout.adzuna import Adzuna, ProbeError
 from scout.analysis import AnalysisDependencies, AnalysisLimits
 from scout.analysis_model import GeminiAnalysis
-from scout.brief import MarketBrief
+from scout.brief import MarketBrief, verify_brief
 from scout.brief_export import export_brief
 from scout.graph import IntakeState, LiveWorkflow, build_graph
 from scout.intake import Clarification, IntakeError, IntakeModel, configured_intake
-from scout.metrics import inspect_metrics
+from scout.metrics import MarketMetrics, inspect_metrics
 from scout.probe import gemini, measured
 from scout.search import SearchDependencies, SearchLimits
 from scout.settings import Settings, SettingsError
@@ -141,7 +141,14 @@ def completed_brief(state: IntakeState) -> MarketBrief:
         raise IntakeError(state["brief_error"])
     if not state.get("brief"):
         raise IntakeError("This run has no validated brief. Complete the workflow first.")
-    return MarketBrief.model_validate_json(state["brief"])
+    brief = MarketBrief.model_validate_json(state["brief"])
+    if "summary" in state or "analysis_summary" in state:
+        return verify_brief(state, inspect_metrics(state), brief)
+    if "metrics" in state:
+        return verify_brief(state, MarketMetrics.model_validate(state["metrics"]), brief)
+    if "brief_plan" in state:
+        raise IntakeError("Completed brief is missing its checkpoint evidence.")
+    return brief
 
 
 def replay_brief(
@@ -251,6 +258,7 @@ def live_search(
             select,
             AnalysisDependencies(analysis_model, analysis_limits),
             limits,
+            provenance="adzuna",
         )
 
 

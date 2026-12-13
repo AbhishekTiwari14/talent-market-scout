@@ -142,6 +142,8 @@ uv run scout resume "<thread-id>" --question-id "<question-id>" --answer "Softwa
 
 Both commands write `brief.json` and `brief.md` together under
 `runs/briefs/<thread-id>/`. Use `--output-dir` to choose another parent directory.
+The export folder inherits permissions from that parent, including on Windows.
+Use a new, locally accessible parent to re-export a pair from an earlier run.
 `start`, `plan`, and `search` retain their individual entry points. Export a completed
 brief again or generate one deterministically from a completed search or analysis
 checkpoint with the read-only `brief` command. It uses no credentials or provider calls.
@@ -152,23 +154,35 @@ uv run --offline scout analyse --synthetic 12 --output runs/brief-demo.sqlite
 uv run --offline scout brief "<analysis-thread-id>" --db runs/brief-demo.sqlite
 ```
 
-Both UTF-8 files come from one validated `MarketBrief`. The Markdown presents the client
-summary, evidence-backed hiring recommendations, and outlook. The versioned JSON includes
+Both UTF-8 files come from one validated `MarketBrief`. The Markdown leads with the client
+summary, hiring recommendations and outlook, then shows comparable measures with support,
+confidence and evidence references. The versioned JSON includes
 the facts, explicit numerators and denominators, confidence explanations, ordered
 clarifications, query and page history, salary exclusions and deduplicated evidence sets.
 Look up a Markdown reference in the JSON, then pass a posting ID to `scout evidence` on
 the source checkpoint for the validated source span. Keep real-market exports private.
+Both formats identify synthetic fixtures. Historical source attribution depends on the
+provenance retained by the checkpoint.
+
+Reopening a completed checkpoint compares its brief with the saved evidence and narrative
+selection. Scout also checks supported historical projections created before narrative
+selections were saved. Standalone JSON validation checks structure and internal evidence
+references. Full verification requires the original checkpoint.
 
 Gemini selects summary emphasis and recommendation templates from a small catalogue of
 verified facts. It receives no posting corpus, evidence ID arrays or raw provider data.
 One targeted repair is available within the writer budget. An invalid selection, writer
-outage or zero writer budget uses grounded templates and records the reason. An empty
+outage or zero writer budget uses grounded templates. Sanitized checkpoint diagnostics
+distinguish initialization, writer invocations, HTTP attempts and accepted selections.
+An empty
 successful search and a search with zero verified relevant ads each produce a qualified
 brief. A partial search or analysis retains its usable evidence and shows the coverage
 limits. A complete provider or analysis failure returns an error without a brief.
 
 An observed salary band requires at least five strictly comparable disclosures.
-Contextual compensation may use qualified currency inference and stays separate.
+Pay disclosure includes any verified advertised pay. Contextual compensation may use
+qualified currency inference. Markdown reports a single distribution when the strict and
+contextual results match, and shows both when they differ.
 Snippets can omit skills. The outlook uses observed demand pressure and measures
 neither candidate supply nor time-to-hire.
 

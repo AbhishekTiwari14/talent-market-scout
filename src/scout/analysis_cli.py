@@ -68,6 +68,8 @@ def replay_provenance(saved: IntakeState) -> IntakeState:
     original = saved.get("request", saved.get("summary", {}).get("request"))
     if isinstance(original, str):
         metadata["request"] = original
+    if "source_provenance" in saved:
+        metadata["source_provenance"] = saved["source_provenance"]
     if "history" in saved:
         metadata["history"] = saved["history"]
     return metadata
@@ -201,6 +203,7 @@ def _analyse(args: argparse.Namespace) -> int:
             raise IntakeError("Synthetic analysis takes no live or saved-source arguments")
         plan, postings = _synthetic(args.synthetic)
         deps = AnalysisDependencies(_synthetic_model, limits)
+        metadata["source_provenance"] = "synthetic"
         metadata["as_of"] = datetime(2026, 1, 1, tzinfo=UTC).isoformat()
     thread_id = str(uuid4())
     args.output.parent.mkdir(parents=True, exist_ok=True)

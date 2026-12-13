@@ -13,7 +13,7 @@ from langgraph.types import interrupt
 from pydantic import ValidationError
 
 from scout.analysis import AnalysisDependencies, attach_analysis
-from scout.brief import MarketBrief, build_brief
+from scout.brief import MarketBrief, build_brief, verify_brief
 from scout.intake import (
     PROMPT,
     Clarification,
@@ -61,6 +61,7 @@ class IntakeState(SearchState, total=False):
     live_workflow: LiveWorkflow
     brief_requested: bool
     brief_replay: bool
+    brief_plan: str
     brief_candidate: str
     brief: str
     brief_error: str
@@ -233,11 +234,16 @@ def build_graph(
         return {
             **updates,
             "brief_candidate": brief.model_dump_json(),
+            "brief_plan": selection.plan.model_dump_json(),
             "writer_calls": list(selection.calls),
         }
 
     def validate_brief(state: IntakeState) -> IntakeState:
-        brief = MarketBrief.model_validate_json(state["brief_candidate"])
+        brief = verify_brief(
+            state,
+            MarketMetrics.model_validate(state["metrics"]),
+            MarketBrief.model_validate_json(state["brief_candidate"]),
+        )
         return {
             "brief": brief.model_dump_json(),
             "brief_candidate": "",

@@ -103,6 +103,7 @@ def sample(records, plan=PLAN, *, total=None, outcome="shortfall", termination="
             "issues": all_issues,
         }
     state = {
+        "source_provenance": "synthetic",
         "plan": plan.model_dump(mode="json"),
         "as_of": NOW.isoformat(),
         "postings": postings,
