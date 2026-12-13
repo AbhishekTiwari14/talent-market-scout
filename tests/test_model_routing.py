@@ -59,6 +59,21 @@ def test_routing_precedence(
     assert os.environ == before
 
 
+@pytest.mark.parametrize("file_models", ["", "SCOUT_MODEL=  \nSCOUT_ANALYSIS_MODEL=  \n"])
+def test_real_primary_and_analysis_defaults_without_model_configuration(
+    monkeypatch, tmp_path, file_models
+):
+    config(monkeypatch, tmp_path)
+    Path(".env").write_text(file_models, encoding="utf-8")
+
+    settings = Settings.from_env()
+
+    assert settings.scout_model == "gemini-3.1-flash-lite"
+    assert settings.analysis_model == "gemini-3.1-flash-lite"
+    assert runner.gemini_credentials()[0] == "gemini-3.1-flash-lite"
+    assert runner.gemini_credentials(analysis=True)[0] == "gemini-3.1-flash-lite"
+
+
 def test_saved_source_model_credentials_do_not_require_adzuna(monkeypatch, tmp_path):
     config(monkeypatch, tmp_path, adzuna=False)
     monkeypatch.setenv("SCOUT_ANALYSIS_MODEL", FLASH_38)
