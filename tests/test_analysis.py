@@ -443,6 +443,185 @@ def skill_claim(name, quote=None):
     return {"name": name, "evidence": {"source": "description", "quote": quote or name}}
 
 
+@pytest.mark.parametrize(
+    "title,description,role,quote,relevance",
+    [
+        (
+            "Payroll Specialist Accountant",
+            "We are hiring a Payroll Specialist to process payroll and benefits.",
+            "mismatch",
+            "hiring a Payroll Specialist",
+            "irrelevant",
+        ),
+        (
+            "Financial Controls Accountant",
+            "Lead internal controls and advise on financial reporting policies.",
+            "unknown",
+            "Lead internal controls",
+            "uncertain",
+        ),
+        (
+            "Senior Manufacturing Cost Accountant",
+            "Prepare cost accounts and reconcile inventory ledgers.",
+            "match",
+            "Prepare cost accounts",
+            "relevant",
+        ),
+        ("Finance Team Analyst", "About us: We serve regional…", "unknown", None, "uncertain"),
+    ],
+)
+def test_occupational_description_assessments(title, description, role, quote, relevance):
+    ad = posting(title=title, description=description)
+
+    def model(prompt):
+        assert "role identification and primary duties" in prompt
+        assert "specialized or adjacent roles" in prompt
+        assert payload(prompt)["postings"][0]["description"] == description
+        assessment_row = assessment(role, quote) if quote else UNKNOWN
+        return ModelReply({"rows": [extraction("p1", role=assessment_row)]})
+
+    rows, _ = analyse_batch(AnalysisDependencies(model), scope(role="Accountant"), [ad])
+    decision = Decision.model_validate(rows["p1"]["decision"])
+    assert (decision.role.verdict, decision.geography.verdict, decision.relevance) == (
+        role,
+        "match",
+        relevance,
+    )
+    assert (decision.role.evidence.quote if decision.role.evidence else None) == quote
+
+
+@pytest.mark.parametrize(
+    "title,description,expected",
+    [
+        (
+            "Payroll Specialist Cost Accountant",
+            "We are hiring a Payroll Specialist to process payroll.",
+            "unknown",
+        ),
+        (
+            "Financial Controls Accountant",
+            "This role is primarily focused on enterprise controls.",
+            "unknown",
+        ),
+        (
+            "Senior Manufacturing Cost Accountant",
+            "We are hiring a Senior Manufacturing Cost Accountant to reconcile ledgers.",
+            "match",
+        ),
+    ],
+)
+def test_title_only_relevance_yields_to_competing_description(title, description, expected):
+    row = extraction("p1", role=assessment("match", title, "title"))
+    decision = decode_extraction(
+        row, posting(title=title, description=description), scope(role="Cost Accountant")
+    )
+    assert (decision.role.verdict, decision.geography.verdict) == (expected, "match")
+    if expected == "unknown":
+        assert decision.role.evidence.source == "description"
+        assert decision.role.evidence.quote in description
+
+
+def test_high_signal_standard_codes_require_positive_technical_context():
+    ad = posting(
+        description="Implement protocol standards 4G LTE, 5G NR, 3GPP and 5G-Advanced. "
+        "No experience with 6G NR protocol standards is needed. "
+        "Use device 3ZX4 for demonstrations."
+    )
+    decision = decode_extraction(extraction("p1"), ad, scope())
+    assert {item.name: item.evidence.quote for item in decision.skills} == {
+        name: name for name in ("4G LTE", "5G NR", "3GPP", "5G-Advanced")
+    }
+
+
+def test_composite_title_reconciles_identity_and_independent_duties():
+    ad = posting(
+        title="Tax Accountant Cost Accountant",
+        description=(
+            "We are hiring a Senior Tax Accountant to prepare returns. "
+            "Maintain inventory valuation and calculate manufacturing unit costs."
+        ),
+    )
+    for source, quote, expected in (
+        ("title", "Cost Accountant", "mismatch"),
+        ("description", "Senior Tax Accountant", "mismatch"),
+        ("description", "calculate manufacturing unit costs", "match"),
+    ):
+        row = extraction("p1", role=assessment("match", quote, source))
+        result = decode_extraction(row, ad, scope(role="Cost Accountant"))
+        assert (result.role.verdict, result.geography.verdict) == (expected, "match")
+
+
+@pytest.mark.parametrize("phrase", ["C/C++", "C, C++", "C / C++"])
+def test_compound_c_skills_are_deduplicated_with_original_span(phrase):
+    ad = posting(description=f"Experience with {phrase}. Also use C++ and C#.")
+    row = extraction("p1", skills=[skill_claim(phrase), skill_claim("C++"), skill_claim("C#")])
+    decision = decode_extraction(row, ad, scope())
+    assert {item.name: item.evidence.quote for item in decision.skills} == {
+        "C": phrase,
+        "C++": phrase,
+        "C#": "C#",
+    }
+
+
+@pytest.mark.parametrize(
+    "description,claims,names",
+    [
+        ("Experience with C++.", ["C++"], {"C++"}),
+        ("Experience with C#.", ["C#"], {"C#"}),
+        ("Experience with C programming.", ["C"], {"C"}),
+        ("C/C++ experience is not required. Experience with C#.", ["C/C++", "C#"], {"C#"}),
+        ("Experience with CI/CD.", ["CI/CD"], {"CI/CD"}),
+    ],
+)
+def test_compound_splitting_requires_specific_positive_evidence(description, claims, names):
+    ad = posting(description=description)
+    decision = decode_extraction(
+        extraction("p1", skills=list(map(skill_claim, claims))), ad, scope()
+    )
+    assert {item.name for item in decision.skills} == names
+
+
+@pytest.mark.parametrize(
+    "role,description,skills",
+    [
+        (
+            "Wireless Engineer",
+            "Required: 4G LTE, 5G NR, 3GPP, 5G-Advanced and protocol-stack development.",
+            ["4G LTE", "5G NR", "3GPP", "5G-Advanced", "protocol-stack development"],
+        ),
+        (
+            "Nurse",
+            "Required: wound assessment and infection prevention.",
+            ["wound assessment", "infection prevention"],
+        ),
+        (
+            "Accountant",
+            "Experience in bank reconciliation and IFRS 16.",
+            ["bank reconciliation", "IFRS 16"],
+        ),
+        (
+            "Mechanical Engineer",
+            "Required: ASME Y14.5 and fatigue analysis.",
+            ["ASME Y14.5", "fatigue analysis"],
+        ),
+    ],
+)
+def test_professional_competencies_and_standards_have_exact_evidence(role, description, skills):
+    ad = posting(
+        title=role, description=description + " No experience with patent filing required."
+    )
+    row = extraction(
+        "p1",
+        role=assessment("match", role, "title"),
+        skills=[*map(skill_claim, skills), skill_claim("patent filing")],
+    )
+    decision = decode_extraction(row, ad, scope(role=role))
+    assert {item.name: item.evidence.quote for item in decision.skills} == {
+        name: name for name in skills
+    }
+    assert decision.field_issues == ["unsupported_skill"]
+
+
 def test_invalid_pay_currency_preserves_role_skills_and_exact_disclosure():
     ad = posting(description="Experience with Elixir. Salary: $72,000 per year.")
     row = extraction(

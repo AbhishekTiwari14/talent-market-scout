@@ -112,6 +112,27 @@ ALIASES = (
 )
 _CANONICAL = {alias.casefold(): name for name, aliases in ALIASES for alias in aliases}
 _AMBIGUOUS = {"c", "r", "go", "js", "sap"}
+_C_COMPOUND = re.compile(r"(?<![\w+#])C\s*[/,]\s*C\+\+(?![\w+#])")
+_ROLE_IDENTIFICATION = re.compile(
+    r"\b(?:we(?: are|['’]re)|now) (?:looking for|seeking|hiring) an? "
+    r"(?P<role>[^.!?;\n]{1,65}?)"
+    r"(?=\s+(?:with|to|who|for)\b|[.!?;\n]|$)",
+    re.I,
+)
+_PRIMARY_FOCUS = re.compile(r"\b(?:is|will be) primarily focused on\b[^.!?;\n]{1,120}", re.I)
+_STANDARD_CODE = re.compile(
+    r"(?<![\w-])(?:\d[A-Z] [A-Z]{2,5}|\d[A-Z]-[A-Z][a-z]{2,}|"
+    r"\d[A-Z]{2,4}\d{0,3})(?![\w-])"
+)
+_STANDARD_CONTEXT = re.compile(
+    r"\b(?:standards?|protocol\w*|specifications?|certification|focus areas?|key skills)\b", re.I
+)
+_TECHNIQUE = re.compile(
+    r"\b(?!hands-on\b)[a-z]+-[a-z]+ (?:software |systems )?"
+    r"(?:development|implementation|design|analysis)\b",
+    re.I,
+)
+_REQUIREMENT_CONTEXT = re.compile(r"\b(?:requirements?|key skills|focus areas?|experience)\b", re.I)
 _TECH_CONTEXT = re.compile(
     r"\b(?:programming|proficiency|code|coding|software|language|experience|stack|"
     r"languages|development|knowledge|expertise|skills|required)\b",
@@ -140,7 +161,8 @@ _SKILL_USE = re.compile(
     r"use[ds]?|using|build|create|design|develop(?:ing)?|work(?:ing)? with|"
     r"required|prefer(?:red)?|hands-on|"
     r"implement|maintain|operate|migrat\w*|stack|understanding|develop\w*|"
-    r"job details|validate|identify|troubleshoot|hands[- ]on|degree|certif\w*|expertise)\b",
+    r"job details|focus areas?|validate|identify|troubleshoot|"
+    r"hands[- ]on|degree|certif\w*|expertise)\b",
     re.I,
 )
 _SKILL_INCIDENTAL = re.compile(r"\b(?:migration (?:away )?from|moving away from)\b", re.I)
@@ -237,7 +259,14 @@ def _skill_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w+#]){re.escape(name)}(?![\w+#])", re.I)
 
 
-def _skill_context(text: str, quote: str, alias: str, *, title: bool = False) -> bool:
+def _skill_context(
+    text: str,
+    quote: str,
+    alias: str,
+    *,
+    title: bool = False,
+    context_cue: re.Pattern[str] | None = None,
+) -> bool:
     pattern = _skill_pattern(alias)
     if not pattern.search(quote):
         return False
@@ -250,6 +279,8 @@ def _skill_context(text: str, quote: str, alias: str, *, title: bool = False) ->
         ):
             continue
         if not title and not _SKILL_USE.search(clause):
+            continue
+        if context_cue and not context_cue.search(clause):
             continue
         if alias.casefold() not in _AMBIGUOUS:
             return True
@@ -272,8 +303,42 @@ def _skill_context(text: str, quote: str, alias: str, *, title: bool = False) ->
 
 def _validate_skills(skills: list[Skill], posting: PostingInput, issues: list[str]) -> list[Skill]:
     verified: dict[str, Skill] = {}
+
+    def add_compound(evidence: Evidence) -> None:
+        for name in ("C", "C++"):
+            verified.setdefault(name.casefold(), Skill(name=name, evidence=evidence))
+
+    for match in _C_COMPOUND.finditer(posting.description):
+        if _skill_context(posting.description, match[0], match[0]):
+            add_compound(Evidence(source="description", quote=match[0]))
+
+    for pattern, cue in ((_STANDARD_CODE, _STANDARD_CONTEXT), (_TECHNIQUE, _REQUIREMENT_CONTEXT)):
+        for hit in pattern.finditer(posting.description):
+            name = hit[0]
+            if _skill_context(posting.description, name, name, context_cue=cue):
+                verified.setdefault(
+                    name.casefold(),
+                    Skill(name=name, evidence=Evidence(source="description", quote=name)),
+                )
+
     for skill in skills:
         evidence = skill.evidence
+        if _C_COMPOUND.fullmatch(skill.name.upper()):
+            compound = _C_COMPOUND.search(evidence.quote)
+            if (
+                compound
+                and evidence.source != "location"
+                and _skill_context(
+                    getattr(posting, evidence.source),
+                    evidence.quote,
+                    compound[0],
+                    title=evidence.source == "title",
+                )
+            ):
+                add_compound(evidence)
+            else:
+                issues.append("unsupported_skill")
+            continue
         name = _CANONICAL.get(skill.name.casefold(), skill.name)
         aliases = next((aliases for canonical, aliases in ALIASES if canonical == name), (name,))
         if evidence.source == "location" or not any(
@@ -597,6 +662,42 @@ def _geography(
     return Assessment(verdict="unknown", evidence=evidence), False
 
 
+def _reconcile_role(role: Assessment, posting: PostingInput, scope: AnalysisScope) -> Assessment:
+    if role.verdict != "match" or not role.evidence or _INSTRUCTION.search(posting.description):
+        return role
+    title_only = role.evidence.source == "title"
+    identity = _ROLE_IDENTIFICATION.search(posting.description)
+    if identity and not matches(scope.role, identity["role"]):
+        requested = normalized(scope.role)
+        prefix, separator, _ = f" {normalized(posting.title)} ".partition(f" {requested} ")
+        # A repeated occupational head can separate two titles. Require the
+        # employer to identify the competing title and preserve independent duty evidence.
+        competing_prefix = bool(
+            requested
+            and separator
+            and len(prefix.split()) >= 2
+            and matches(prefix, identity["role"])
+        )
+        identity_only = any(
+            role.evidence.quote in clause for clause in _contexts(posting.description, identity[0])
+        )
+        evidence = Evidence(source="description", quote=identity[0])
+        if (
+            competing_prefix
+            and prefix.split()[-1] == requested.split()[-1]
+            and (title_only or identity_only)
+        ):
+            return Assessment(verdict="mismatch", evidence=evidence)
+        if competing_prefix and title_only:
+            return Assessment(verdict="unknown", evidence=evidence)
+    focus = _PRIMARY_FOCUS.search(posting.description)
+    if title_only and focus and not matches(scope.role, posting.title):
+        return Assessment(
+            verdict="unknown", evidence=Evidence(source="description", quote=focus[0])
+        )
+    return role
+
+
 def validate_extraction(
     row: Extraction, posting: PostingInput, scope: AnalysisScope, *, issues: list[str] | None = None
 ) -> Decision:
@@ -616,7 +717,7 @@ def validate_extraction(
             return _unknown()
         return assessment
 
-    role = verify("role", row.role)
+    role = _reconcile_role(verify("role", row.role), posting, scope)
     geography = verify("geography", row.geography)
     seniority = verify("seniority", row.seniority)
     arrangement = verify("work_arrangement", row.work_arrangement)
