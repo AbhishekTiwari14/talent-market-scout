@@ -232,6 +232,7 @@ def _check_findings(brief: MarketBrief, currency: str) -> None:
 
 
 def validate_sample(directory: Path, market: Sample, profile: Profile = "p8") -> MarketBrief:
+    answer: str | None
     if profile == "manchester":
         _require(market == "ambiguous", "The Manchester profile is only valid for ambiguous")
         request, role, city, country, currency, answer = (
