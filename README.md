@@ -41,6 +41,26 @@ have separate graph limits. Use **Settings** to adjust the stage budgets within
 the shown ranges. Enter explicit scope, date, and target constraints in the hiring request.
 The CLI has its own defaults documented below.
 
+`SCOUT_MODEL` selects the Gemini model for intake, clarification, tool selection and the
+brief writer. Posting analysis also uses that model unless you set `SCOUT_ANALYSIS_MODEL`.
+An empty override uses the primary model. When both are absent the default is
+`gemini-3.5-flash-lite`. Process environment variables take precedence over `.env`.
+
+To opt in to split routing for a local demo process, set both variables before launch.
+
+```powershell
+$env:SCOUT_MODEL = 'gemini-3.1-flash-lite'
+$env:SCOUT_ANALYSIS_MODEL = 'gemini-3.8-flash'
+uv run streamlit run src/scout/app.py
+```
+
+For a future single-model run, set `SCOUT_MODEL` to `gemini-3.1-flash-lite` and set
+`SCOUT_ANALYSIS_MODEL` to an empty string so it also overrides any value in `.env`.
+The 3.8 Flash extraction adapter paces batches and repairs to five starts per rolling
+minute per process. Separate processes share the provider's project quota. Verify model
+access and remaining quota before selecting **Live**. The saved-checkpoint recovery
+used a separate dispatch guard. Normal runs use the stage budgets described above.
+
 ### Review and export
 
 If the request is ambiguous, Scout displays the graph's questions and takes one answer for the
@@ -213,7 +233,22 @@ confidence and evidence references. The versioned JSON includes
 the facts, explicit numerators and denominators, confidence explanations, ordered
 clarifications, query and page history, salary exclusions and deduplicated evidence sets.
 Look up a Markdown reference in the JSON, then pass a posting ID to `scout evidence` on
-the source checkpoint for the validated source span. Keep real-market exports private.
+the source checkpoint for the validated source span. Keep real-market exports private by
+default. Sanitized submission briefs may be published as attributed research samples
+after evidence and publication checks pass. Keep raw postings and checkpoints private.
+
+The [published samples](samples/README.md) are earlier Adzuna searches from
+12 December 2026, rendered offline from saved posting analysis. Verify their
+public files with the pinned historical profiles.
+
+```powershell
+uv run --offline python -m scout.sample_validator --clear-profile historical --ambiguous-profile historical
+```
+
+To verify the figures and provenance from private evidence, add `--checkpoint`,
+`--clear-thread` and `--ambiguous-thread`. Use `--clear-checkpoint` and
+`--ambiguous-checkpoint` when the markets are in different databases. The verifier
+opens the source read-only and replays a historical analysis-only snapshot offline.
 Both formats identify synthetic fixtures. Historical source attribution depends on the
 provenance retained by the checkpoint.
 

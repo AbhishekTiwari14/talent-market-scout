@@ -25,6 +25,7 @@ jobs:
           uv run ruff format --check .
           uv run mypy src
           uv run pytest -q
+          uv run --offline python -m scout.sample_validator --clear-profile historical --ambiguous-profile historical
           uv run scout --help
           uv run scout config-check
         env:

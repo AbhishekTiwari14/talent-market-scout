@@ -1,0 +1,1152 @@
+{
+  "schema_version": "1.0",
+  "source": {
+    "name": "The Adzuna API",
+    "url": "https://www.adzuna.co.uk/"
+  },
+  "role": "Data Analyst",
+  "location": "Bangalore",
+  "country": "IN",
+  "geographic_scope": "city",
+  "reporting_period": {
+    "as_of": "2026-12-12T16:29:55.742419Z",
+    "requested_days": 30,
+    "executed_windows": [
+      30
+    ]
+  },
+  "executive_summary": [
+    "In the capped sample for Data Analyst in Bangalore, 46 of 49 ads reviewed matched the search across 41 known employers, including 15 ads posted in the last week.",
+    "Data Analytics and SQL each appeared in 3 ads.",
+    "The sample contained no verified pay disclosures."
+  ],
+  "insights": [
+    {
+      "id": "relevant",
+      "metric": "relevant",
+      "label": "Relevant postings",
+      "value": "46",
+      "unit": "postings",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "61ab7b0eb8cdcb690e3076fbe95b4719cc6c2a263d890d59dbac4a8a09c7ee68",
+      "support_n": 46,
+      "denominator_n": 49,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "61ab7b0eb8cdcb690e3076fbe95b4719cc6c2a263d890d59dbac4a8a09c7ee68",
+      "applicable_key": "61ab7b0eb8cdcb690e3076fbe95b4719cc6c2a263d890d59dbac4a8a09c7ee68",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 49,
+        "applicable_n": 49,
+        "explanation": "46 supporting postings. Usable evidence coverage 49/49. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "recency",
+      "metric": "recency",
+      "label": "Share posted in the last seven days",
+      "value": "0.3260869565217391304347826087",
+      "unit": "share",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 46,
+      "denominator_n": 46,
+      "numerator_n": 15,
+      "numerator_key": "a7173be54b180f3dd43d21fab0fbc7d7d5320d94d2ff97b405353292eefe37f3",
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Inclusive seven-day UTC cutoff. Missing, malformed and future dates excluded."
+      ],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "date_coverage",
+      "metric": "date_coverage",
+      "label": "Valid posting date coverage",
+      "value": "1",
+      "unit": "share",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 46,
+      "denominator_n": 46,
+      "numerator_n": 46,
+      "numerator_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "distinct_employers",
+      "metric": "distinct_employers",
+      "label": "Distinct known hiring employers",
+      "value": "41",
+      "unit": "employers",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 46,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "employer_coverage",
+      "metric": "employer_coverage",
+      "label": "Known employer coverage",
+      "value": "1",
+      "unit": "share",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 46,
+      "denominator_n": 46,
+      "numerator_n": 46,
+      "numerator_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "relevant_geo_local",
+      "metric": "relevant_geo_local",
+      "label": "Verified relevant geography: local",
+      "value": "46",
+      "unit": "postings",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 46,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "relevant_geo_multi_location",
+      "metric": "relevant_geo_multi_location",
+      "label": "Verified relevant geography: multi location",
+      "value": "0",
+      "unit": "postings",
+      "support_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 0,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "0 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "relevant_geo_eligible_remote",
+      "metric": "relevant_geo_eligible_remote",
+      "label": "Verified relevant geography: eligible remote",
+      "value": "0",
+      "unit": "postings",
+      "support_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 0,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "0 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "relevant_geo_unresolved",
+      "metric": "relevant_geo_unresolved",
+      "label": "Verified relevant geography: unresolved",
+      "value": "0",
+      "unit": "postings",
+      "support_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 0,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "0 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "employer:d5a59411faaf345f",
+      "metric": "employer",
+      "label": "Eurofins GSC IT DC",
+      "value": "3",
+      "unit": "postings",
+      "support_key": "f509124852655122f74a5312f5550dbea77d85cc5211ee3beb9752f444234613",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 3,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "3 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "employer:0ab54c503ec511c2",
+      "metric": "employer",
+      "label": "Euromonitor",
+      "value": "2",
+      "unit": "postings",
+      "support_key": "0f8510bdcc5fcb6397ebc00d343a6728b1c5632325905d51b423f9bb08419261",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 2,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "2 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "employer:c13fb310ecf17da1",
+      "metric": "employer",
+      "label": "HyrHub",
+      "value": "2",
+      "unit": "postings",
+      "support_key": "3ae61314c6d388ef93f0d3766159b7b668cc08688995a7c1352a463cfe099340",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 2,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "2 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "employer:97896896d8e9f916",
+      "metric": "employer",
+      "label": "Smiths Detection",
+      "value": "2",
+      "unit": "postings",
+      "support_key": "b0d49e75ecb12163dc4aafaeaae3a2d30f5279b8e78ac2d24512d5829bc8cce4",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 2,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "2 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "employer:a2b0b6da523eefe0",
+      "metric": "employer",
+      "label": "3M",
+      "value": "1",
+      "unit": "postings",
+      "support_key": "d1effa1993fd9e3b954a39839bdf84debafd9bbf27d18be51a74fc77efdcb1f1",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 1,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "1 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "suggested_title",
+      "metric": "suggested_title",
+      "label": "Data Analyst",
+      "value": "12",
+      "unit": "postings",
+      "support_key": "7c5e69845b9f5d418ef975cf759292072ee5522dfe0402f295a644afe7e1e34d",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 12,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "12 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Most frequent observed title compatible with the role and seniority."
+      ],
+      "source_keys": [],
+      "section": "demand"
+    },
+    {
+      "id": "advertised_pay",
+      "metric": "advertised_pay",
+      "label": "Explicit pay disclosure",
+      "value": "0",
+      "unit": "postings",
+      "support_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 0,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "0 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Advertised comparable pay only. Coverage and currency affect the observed distribution."
+      ],
+      "source_keys": [],
+      "section": "compensation"
+    },
+    {
+      "id": "disclosure",
+      "metric": "disclosure",
+      "label": "Explicit pay disclosure rate",
+      "value": "0",
+      "unit": "share",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 46,
+      "denominator_n": 46,
+      "numerator_n": 0,
+      "numerator_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Advertised comparable pay only. Coverage and currency affect the observed distribution."
+      ],
+      "source_keys": [],
+      "section": "compensation"
+    },
+    {
+      "id": "strict_comparable",
+      "metric": "strict_comparable",
+      "label": "Strict comparable pay",
+      "value": "0",
+      "unit": "postings",
+      "support_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 0,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 0,
+        "applicable_n": 46,
+        "explanation": "0 supporting postings. Usable evidence coverage 0/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Advertised comparable pay only. Coverage and currency affect the observed distribution."
+      ],
+      "source_keys": [],
+      "section": "compensation"
+    },
+    {
+      "id": "strict_coverage",
+      "metric": "strict_coverage",
+      "label": "Strict comparable pay coverage",
+      "value": "0",
+      "unit": "share",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 46,
+      "denominator_n": 46,
+      "numerator_n": 0,
+      "numerator_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Advertised comparable pay only. Coverage and currency affect the observed distribution."
+      ],
+      "source_keys": [],
+      "section": "compensation"
+    },
+    {
+      "id": "contextual_comparable",
+      "metric": "contextual_comparable",
+      "label": "Contextual comparable pay",
+      "value": "0",
+      "unit": "postings",
+      "support_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 0,
+      "denominator_n": 46,
+      "numerator_n": null,
+      "numerator_key": null,
+      "numeric_denominator_fact": null,
+      "usable_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 0,
+        "applicable_n": 46,
+        "explanation": "0 supporting postings. Usable evidence coverage 0/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Advertised comparable pay only. Coverage and currency affect the observed distribution."
+      ],
+      "source_keys": [],
+      "section": "compensation"
+    },
+    {
+      "id": "contextual_coverage",
+      "metric": "contextual_coverage",
+      "label": "Contextual comparable pay coverage",
+      "value": "0",
+      "unit": "share",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 46,
+      "denominator_n": 46,
+      "numerator_n": 0,
+      "numerator_key": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for partial or incomplete analysis.",
+        "caps": [
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Advertised comparable pay only. Coverage and currency affect the observed distribution."
+      ],
+      "source_keys": [],
+      "section": "compensation"
+    },
+    {
+      "id": "skill_evidence",
+      "metric": "skill_evidence",
+      "label": "Postings with usable skill evidence",
+      "value": "0.2391304347826086956521739130",
+      "unit": "share",
+      "support_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 46,
+      "denominator_n": 46,
+      "numerator_n": 11,
+      "numerator_key": "329637aac8f47070ff154c34212d61fd3df236740297015f586f6f405bb20c6a",
+      "numeric_denominator_fact": null,
+      "usable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Medium",
+        "usable_n": 46,
+        "applicable_n": 46,
+        "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for truncated snippets, partial or incomplete analysis.",
+        "caps": [
+          "truncated snippets",
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Description snippets are partial. An unmentioned skill has unknown status."
+      ],
+      "source_keys": [],
+      "section": "skills"
+    },
+    {
+      "id": "skill:218c020b9b57639a",
+      "metric": "skill",
+      "label": "Data Analytics",
+      "value": "0.06521739130434782608695652174",
+      "unit": "share",
+      "support_key": "f10923b2c55ef66fcd4f1e2c3238998a5c84bce3daec51a7b79d6359fd8668b7",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 3,
+      "denominator_n": 46,
+      "numerator_n": 3,
+      "numerator_key": "f10923b2c55ef66fcd4f1e2c3238998a5c84bce3daec51a7b79d6359fd8668b7",
+      "numeric_denominator_fact": null,
+      "usable_key": "329637aac8f47070ff154c34212d61fd3df236740297015f586f6f405bb20c6a",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 11,
+        "applicable_n": 46,
+        "explanation": "3 supporting postings. Usable evidence coverage 11/46. Confidence limits apply for truncated snippets, partial or incomplete analysis.",
+        "caps": [
+          "truncated snippets",
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Description snippets are partial. An unmentioned skill has unknown status."
+      ],
+      "source_keys": [],
+      "section": "skills"
+    },
+    {
+      "id": "skill:4ec7c53222c8a758",
+      "metric": "skill",
+      "label": "SQL",
+      "value": "0.06521739130434782608695652174",
+      "unit": "share",
+      "support_key": "1d6bb68aed047e4538987cfa339cd7df7be63f051453e9f96b8ac17eecf41212",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 3,
+      "denominator_n": 46,
+      "numerator_n": 3,
+      "numerator_key": "1d6bb68aed047e4538987cfa339cd7df7be63f051453e9f96b8ac17eecf41212",
+      "numeric_denominator_fact": null,
+      "usable_key": "329637aac8f47070ff154c34212d61fd3df236740297015f586f6f405bb20c6a",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 11,
+        "applicable_n": 46,
+        "explanation": "3 supporting postings. Usable evidence coverage 11/46. Confidence limits apply for truncated snippets, partial or incomplete analysis.",
+        "caps": [
+          "truncated snippets",
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Description snippets are partial. An unmentioned skill has unknown status."
+      ],
+      "source_keys": [],
+      "section": "skills"
+    },
+    {
+      "id": "skill:32e83e92d45d71f6",
+      "metric": "skill",
+      "label": "AI",
+      "value": "0.04347826086956521739130434783",
+      "unit": "share",
+      "support_key": "cd324ab99372a5d3ad2859518c8f45c54cb6c713fe28264236d0a97e4628a4f1",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 2,
+      "denominator_n": 46,
+      "numerator_n": 2,
+      "numerator_key": "cd324ab99372a5d3ad2859518c8f45c54cb6c713fe28264236d0a97e4628a4f1",
+      "numeric_denominator_fact": null,
+      "usable_key": "329637aac8f47070ff154c34212d61fd3df236740297015f586f6f405bb20c6a",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 11,
+        "applicable_n": 46,
+        "explanation": "2 supporting postings. Usable evidence coverage 11/46. Confidence limits apply for truncated snippets, partial or incomplete analysis.",
+        "caps": [
+          "truncated snippets",
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Description snippets are partial. An unmentioned skill has unknown status."
+      ],
+      "source_keys": [],
+      "section": "skills"
+    },
+    {
+      "id": "skill:7263aed87722bc62",
+      "metric": "skill",
+      "label": "Application Development",
+      "value": "0.04347826086956521739130434783",
+      "unit": "share",
+      "support_key": "cd324ab99372a5d3ad2859518c8f45c54cb6c713fe28264236d0a97e4628a4f1",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 2,
+      "denominator_n": 46,
+      "numerator_n": 2,
+      "numerator_key": "cd324ab99372a5d3ad2859518c8f45c54cb6c713fe28264236d0a97e4628a4f1",
+      "numeric_denominator_fact": null,
+      "usable_key": "329637aac8f47070ff154c34212d61fd3df236740297015f586f6f405bb20c6a",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 11,
+        "applicable_n": 46,
+        "explanation": "2 supporting postings. Usable evidence coverage 11/46. Confidence limits apply for truncated snippets, partial or incomplete analysis.",
+        "caps": [
+          "truncated snippets",
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Description snippets are partial. An unmentioned skill has unknown status."
+      ],
+      "source_keys": [],
+      "section": "skills"
+    },
+    {
+      "id": "skill:2f0071b9685d8bf8",
+      "metric": "skill",
+      "label": "Business Analysis",
+      "value": "0.04347826086956521739130434783",
+      "unit": "share",
+      "support_key": "3ae61314c6d388ef93f0d3766159b7b668cc08688995a7c1352a463cfe099340",
+      "eligible_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "support_n": 2,
+      "denominator_n": 46,
+      "numerator_n": 2,
+      "numerator_key": "3ae61314c6d388ef93f0d3766159b7b668cc08688995a7c1352a463cfe099340",
+      "numeric_denominator_fact": null,
+      "usable_key": "329637aac8f47070ff154c34212d61fd3df236740297015f586f6f405bb20c6a",
+      "applicable_key": "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423",
+      "confidence": {
+        "level": "Low",
+        "usable_n": 11,
+        "applicable_n": 46,
+        "explanation": "2 supporting postings. Usable evidence coverage 11/46. Confidence limits apply for truncated snippets, partial or incomplete analysis.",
+        "caps": [
+          "truncated snippets",
+          "partial or incomplete analysis"
+        ]
+      },
+      "caveats": [
+        "Description snippets are partial. An unmentioned skill has unknown status."
+      ],
+      "source_keys": [],
+      "section": "skills"
+    }
+  ],
+  "recommendations": {
+    "title": "Data Analyst",
+    "title_origin": "observed",
+    "title_reason": "Most frequent observed title compatible with the role and seniority.",
+    "title_fact": "suggested_title",
+    "salary": {
+      "band": null,
+      "currency": "INR",
+      "period": "year",
+      "reason": "No relevant posting supplied verified advertised pay.",
+      "next_action": "Collect local ranges with explicit currency, pay period and seniority."
+    },
+    "skills": [
+      "skill:218c020b9b57639a",
+      "skill:4ec7c53222c8a758",
+      "skill:32e83e92d45d71f6"
+    ],
+    "skills_guidance": "Emphasize these observed skills where they match the role. Confirm must-haves with the hiring team."
+  },
+  "outlook": {
+    "label": "Competitive",
+    "reason": "Insufficient evidence to assess competition (46 relevant, 46 dated, 41 employers, search coverage capped).",
+    "facts": [
+      "relevant",
+      "recency",
+      "date_coverage",
+      "employer_coverage",
+      "distinct_employers"
+    ],
+    "confidence": {
+      "level": "Low",
+      "usable_n": 46,
+      "applicable_n": 46,
+      "explanation": "46 supporting postings. Usable evidence coverage 46/46. Confidence limits apply for inadequate comparable search evidence.",
+      "caps": [
+        "inadequate comparable search evidence"
+      ]
+    },
+    "limitations": [
+      "Demand-pressure proxy from ads. Candidate supply and time-to-hire are unmeasured.",
+      "Observed advertisements can cover multiple vacancies or overlap across queries.",
+      "Search completeness is capped."
+    ]
+  },
+  "run_notes": {
+    "original_request": "Data Analyst, Bangalore",
+    "clarification_status": "none_needed",
+    "clarifications": [],
+    "assumptions": [
+      "Location infers country IN",
+      "Use an initial 30-day search window",
+      "Target 30 relevant postings"
+    ],
+    "title_variants": [
+      "Data Analytics Specialist"
+    ],
+    "constraints": [],
+    "geographic_scope": "city",
+    "window_days": 30,
+    "queries": [
+      {
+        "number": 1,
+        "change": "canonical title and original window",
+        "title": "Data Analyst",
+        "location": "Bangalore",
+        "country": "in",
+        "geographic_scope": "city",
+        "window_days": 30,
+        "pages": [
+          {
+            "page": 1,
+            "provider_total": 211,
+            "fetched": 50,
+            "rejected": 0,
+            "duplicates": 1,
+            "outcome": "success"
+          }
+        ]
+      }
+    ],
+    "termination": "target_reached",
+    "search_outcome": "target_met",
+    "coverage": "capped",
+    "counts": {
+      "target": 30,
+      "fetched": 50,
+      "rejected": 0,
+      "duplicate": 1,
+      "unique": 49,
+      "analysed": 49,
+      "relevant": 46,
+      "uncertain": 2,
+      "irrelevant": 1,
+      "failed": 0,
+      "partial": 13
+    },
+    "salary_exclusions": {
+      "no_verified_advertised_pay": [
+        "adzuna:in:5963463980",
+        "adzuna:in:5964774530",
+        "adzuna:in:5964782207",
+        "adzuna:in:5965395340",
+        "adzuna:in:5969568911",
+        "adzuna:in:5970531286",
+        "adzuna:in:5970562569",
+        "adzuna:in:5972370915",
+        "adzuna:in:5972408749",
+        "adzuna:in:5972595057",
+        "adzuna:in:5973111570",
+        "adzuna:in:5975254354",
+        "adzuna:in:5978647204",
+        "adzuna:in:5979238099",
+        "adzuna:in:5982300432",
+        "adzuna:in:5983333533",
+        "adzuna:in:5983734064",
+        "adzuna:in:5984919007",
+        "adzuna:in:5985833675",
+        "adzuna:in:5986177203",
+        "adzuna:in:5986479610",
+        "adzuna:in:5987239980",
+        "adzuna:in:5987462482",
+        "adzuna:in:5988271203",
+        "adzuna:in:5988869388",
+        "adzuna:in:5988869393",
+        "adzuna:in:5989783492",
+        "adzuna:in:5990723811",
+        "adzuna:in:5991319463",
+        "adzuna:in:5993356835",
+        "adzuna:in:5993508417",
+        "adzuna:in:5994272064",
+        "adzuna:in:5994548741",
+        "adzuna:in:5995666089",
+        "adzuna:in:5996252513",
+        "adzuna:in:5996255177",
+        "adzuna:in:5996767200",
+        "adzuna:in:5996926719",
+        "adzuna:in:6000804540",
+        "adzuna:in:6000805227",
+        "adzuna:in:6000805333"
+      ],
+      "provider_numbers_without_verified_advertisement": [
+        "adzuna:in:5963084588",
+        "adzuna:in:5964494066",
+        "adzuna:in:5987233012",
+        "adzuna:in:5993596793",
+        "adzuna:in:5997996462"
+      ]
+    },
+    "recency_cutoff": "2026-12-05T16:29:55.742419Z",
+    "generation_mode": "offline",
+    "fallback_reason": null
+  },
+  "limitations": [
+    "Observed advertisements can cover multiple vacancies or overlap across queries.",
+    "Search completeness is capped.",
+    "13 posting analyses had incomplete fields."
+  ],
+  "evidence_index": {
+    "2d9b0ea934a4b051e7da06e663cc511e6a7e591164aaed75a318d71a16fe5423": [
+      "adzuna:in:5963084588",
+      "adzuna:in:5963463980",
+      "adzuna:in:5964494066",
+      "adzuna:in:5964774530",
+      "adzuna:in:5964782207",
+      "adzuna:in:5965395340",
+      "adzuna:in:5969568911",
+      "adzuna:in:5970531286",
+      "adzuna:in:5970562569",
+      "adzuna:in:5972370915",
+      "adzuna:in:5972408749",
+      "adzuna:in:5972595057",
+      "adzuna:in:5973111570",
+      "adzuna:in:5975254354",
+      "adzuna:in:5978647204",
+      "adzuna:in:5979238099",
+      "adzuna:in:5982300432",
+      "adzuna:in:5983333533",
+      "adzuna:in:5983734064",
+      "adzuna:in:5984919007",
+      "adzuna:in:5985833675",
+      "adzuna:in:5986177203",
+      "adzuna:in:5986479610",
+      "adzuna:in:5987233012",
+      "adzuna:in:5987239980",
+      "adzuna:in:5987462482",
+      "adzuna:in:5988271203",
+      "adzuna:in:5988869388",
+      "adzuna:in:5988869393",
+      "adzuna:in:5989783492",
+      "adzuna:in:5990723811",
+      "adzuna:in:5991319463",
+      "adzuna:in:5993356835",
+      "adzuna:in:5993508417",
+      "adzuna:in:5993596793",
+      "adzuna:in:5994272064",
+      "adzuna:in:5994548741",
+      "adzuna:in:5995666089",
+      "adzuna:in:5996252513",
+      "adzuna:in:5996255177",
+      "adzuna:in:5996767200",
+      "adzuna:in:5996926719",
+      "adzuna:in:5997996462",
+      "adzuna:in:6000804540",
+      "adzuna:in:6000805227",
+      "adzuna:in:6000805333"
+    ],
+    "61ab7b0eb8cdcb690e3076fbe95b4719cc6c2a263d890d59dbac4a8a09c7ee68": [
+      "adzuna:in:5963084588",
+      "adzuna:in:5963463980",
+      "adzuna:in:5964494066",
+      "adzuna:in:5964774530",
+      "adzuna:in:5964782207",
+      "adzuna:in:5965395340",
+      "adzuna:in:5967974292",
+      "adzuna:in:5969568911",
+      "adzuna:in:5970531286",
+      "adzuna:in:5970562569",
+      "adzuna:in:5972370915",
+      "adzuna:in:5972408749",
+      "adzuna:in:5972595057",
+      "adzuna:in:5973111570",
+      "adzuna:in:5975254354",
+      "adzuna:in:5978647204",
+      "adzuna:in:5979238099",
+      "adzuna:in:5982300432",
+      "adzuna:in:5983333533",
+      "adzuna:in:5983734064",
+      "adzuna:in:5984919007",
+      "adzuna:in:5985833675",
+      "adzuna:in:5986177203",
+      "adzuna:in:5986479610",
+      "adzuna:in:5987233012",
+      "adzuna:in:5987239980",
+      "adzuna:in:5987462482",
+      "adzuna:in:5987835937",
+      "adzuna:in:5988271203",
+      "adzuna:in:5988869388",
+      "adzuna:in:5988869393",
+      "adzuna:in:5989783492",
+      "adzuna:in:5989786317",
+      "adzuna:in:5990723811",
+      "adzuna:in:5991319463",
+      "adzuna:in:5993356835",
+      "adzuna:in:5993508417",
+      "adzuna:in:5993596793",
+      "adzuna:in:5994272064",
+      "adzuna:in:5994548741",
+      "adzuna:in:5995666089",
+      "adzuna:in:5996252513",
+      "adzuna:in:5996255177",
+      "adzuna:in:5996767200",
+      "adzuna:in:5996926719",
+      "adzuna:in:5997996462",
+      "adzuna:in:6000804540",
+      "adzuna:in:6000805227",
+      "adzuna:in:6000805333"
+    ],
+    "a7173be54b180f3dd43d21fab0fbc7d7d5320d94d2ff97b405353292eefe37f3": [
+      "adzuna:in:5991319463",
+      "adzuna:in:5993356835",
+      "adzuna:in:5993508417",
+      "adzuna:in:5993596793",
+      "adzuna:in:5994272064",
+      "adzuna:in:5994548741",
+      "adzuna:in:5995666089",
+      "adzuna:in:5996252513",
+      "adzuna:in:5996255177",
+      "adzuna:in:5996767200",
+      "adzuna:in:5996926719",
+      "adzuna:in:5997996462",
+      "adzuna:in:6000804540",
+      "adzuna:in:6000805227",
+      "adzuna:in:6000805333"
+    ],
+    "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945": [],
+    "f509124852655122f74a5312f5550dbea77d85cc5211ee3beb9752f444234613": [
+      "adzuna:in:5969568911",
+      "adzuna:in:5988869388",
+      "adzuna:in:5988869393"
+    ],
+    "0f8510bdcc5fcb6397ebc00d343a6728b1c5632325905d51b423f9bb08419261": [
+      "adzuna:in:5986177203",
+      "adzuna:in:5993356835"
+    ],
+    "3ae61314c6d388ef93f0d3766159b7b668cc08688995a7c1352a463cfe099340": [
+      "adzuna:in:5963084588",
+      "adzuna:in:5964494066"
+    ],
+    "b0d49e75ecb12163dc4aafaeaae3a2d30f5279b8e78ac2d24512d5829bc8cce4": [
+      "adzuna:in:5983734064",
+      "adzuna:in:5996767200"
+    ],
+    "d1effa1993fd9e3b954a39839bdf84debafd9bbf27d18be51a74fc77efdcb1f1": [
+      "adzuna:in:5972595057"
+    ],
+    "7c5e69845b9f5d418ef975cf759292072ee5522dfe0402f295a644afe7e1e34d": [
+      "adzuna:in:5964774530",
+      "adzuna:in:5969568911",
+      "adzuna:in:5972370915",
+      "adzuna:in:5972408749",
+      "adzuna:in:5979238099",
+      "adzuna:in:5982300432",
+      "adzuna:in:5983734064",
+      "adzuna:in:5987239980",
+      "adzuna:in:5989783492",
+      "adzuna:in:5995666089",
+      "adzuna:in:6000804540",
+      "adzuna:in:6000805227"
+    ],
+    "329637aac8f47070ff154c34212d61fd3df236740297015f586f6f405bb20c6a": [
+      "adzuna:in:5963084588",
+      "adzuna:in:5964494066",
+      "adzuna:in:5972408749",
+      "adzuna:in:5978647204",
+      "adzuna:in:5983734064",
+      "adzuna:in:5988869388",
+      "adzuna:in:5988869393",
+      "adzuna:in:5993596793",
+      "adzuna:in:5996255177",
+      "adzuna:in:5996767200",
+      "adzuna:in:6000805227"
+    ],
+    "f10923b2c55ef66fcd4f1e2c3238998a5c84bce3daec51a7b79d6359fd8668b7": [
+      "adzuna:in:5988869388",
+      "adzuna:in:5988869393",
+      "adzuna:in:6000805227"
+    ],
+    "1d6bb68aed047e4538987cfa339cd7df7be63f051453e9f96b8ac17eecf41212": [
+      "adzuna:in:5993596793",
+      "adzuna:in:5996767200",
+      "adzuna:in:6000805227"
+    ],
+    "cd324ab99372a5d3ad2859518c8f45c54cb6c713fe28264236d0a97e4628a4f1": [
+      "adzuna:in:5988869388",
+      "adzuna:in:5988869393"
+    ]
+  }
+}
