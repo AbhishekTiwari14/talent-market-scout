@@ -110,11 +110,14 @@ uv run scout evidence "<analysis-thread-id>" --db runs/analysis.sqlite --id "<po
 ```
 
 The last three commands work offline and also accept a completed P4 search thread and
-its database. The summary reports coverage, unresolved rows, geographic uncertainty,
-and observed skill and pay evidence. `--calls` shows validation, latency, and token usage
-when provided. The evidence view requires selecting IDs to display spans and salary
-observations. Currency and pay period are recorded only when supported by the salary
-quote. Provider numbers and prediction flags remain separate. Keep checkpoints private
+its database. The summary distinguishes fully validated, partially usable, and failed
+rows and separately counts unresolved relevance. A bad skill or salary claim leaves
+verified fields usable. City queries can remain geographically uncertain with only
+regional metadata. Verified remote eligibility is recorded separately.
+`--calls` shows validation, latency, and token usage when provided. Select IDs in the
+evidence view to display spans and field validation reasons. Currency and pay period
+require support in the salary quote. Provider pay and prediction flags are stored
+separately from explicit pay. Keep checkpoints private
 because they contain posting snippets and intake details. Job data originate from
 [The Adzuna API](https://www.adzuna.co.uk/).
 

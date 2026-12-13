@@ -38,6 +38,7 @@ def _provider_schema(value: Any) -> Any:
             if key
             not in {
                 "title",
+                "default",
                 "pattern",
                 "minLength",
                 "maxLength",

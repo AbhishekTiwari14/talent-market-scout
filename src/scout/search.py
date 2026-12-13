@@ -529,7 +529,7 @@ def attach_search(
 
 def _relevant(state: SearchState) -> int:
     return sum(
-        row["status"] == "validated"
+        row["status"] in {"validated", "partial"}
         and row["decision"] is not None
         and row["decision"]["relevance"] == "relevant"
         for row in state.get("analysis_rows", {}).values()

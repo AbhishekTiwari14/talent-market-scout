@@ -79,7 +79,7 @@ def analysis_rows(prompt):
                 },
                 "seniority": (
                     {"verdict": "match", "evidence": {"source": "title", "quote": "Senior"}}
-                    if scope["seniority"] and "Senior" in title
+                    if scope.get("seniority") and "Senior" in title
                     else unknown
                 ),
                 "work_arrangement": (

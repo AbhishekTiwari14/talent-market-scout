@@ -8,7 +8,7 @@ from functools import cache
 from typing import Annotated, Literal
 
 import pycountry
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, ValidationError
 
 from scout.intake import Schema
 from scout.postings import matches, normalized
@@ -27,7 +27,7 @@ class Evidence(Schema):
 
 class Assessment(Schema):
     verdict: Verdict
-    evidence: Evidence | None
+    evidence: Evidence | None = None
 
 
 class Skill(Schema):
@@ -41,19 +41,30 @@ class Salary(Schema):
     period: PayPeriod | None
 
 
-class Extraction(Schema):
+def _unknown() -> Assessment:
+    return Assessment(verdict="unknown")
+
+
+class ExtractionCore(Schema):
     posting_id: str
     role: Assessment
-    geography: Assessment
-    seniority: Assessment
-    work_arrangement: Assessment
-    constraints: list[Assessment] = Field(max_length=20)
-    skills: list[Skill] = Field(max_length=14)
-    salary: Salary | None
+    geography: Assessment = Field(default_factory=_unknown)
+    seniority: Assessment = Field(default_factory=_unknown)
+    work_arrangement: Assessment = Field(default_factory=_unknown)
+    constraints: list[Assessment] = Field(default_factory=list, max_length=20)
+    skills: list[Skill] = Field(default_factory=list, max_length=14)
+
+
+class Extraction(ExtractionCore):
+    salary: Salary | None = None
+
+
+class ModelExtraction(ExtractionCore):
+    salary_quote: Span | None = None
 
 
 class ExtractionBatch(Schema):
-    rows: list[Extraction] = Field(max_length=20)
+    rows: list[ModelExtraction] = Field(max_length=20)
 
 
 class AnalysisScope(Schema):
@@ -79,6 +90,9 @@ class PostingInput(Schema):
 class Decision(Extraction):
     relevance: Relevance
     reasons: list[str]
+    remote_eligible: bool = False
+    salary_comparable: bool = False
+    field_issues: list[str] = Field(default_factory=list)
 
 
 ALIASES = (
@@ -91,9 +105,13 @@ ALIASES = (
     ("Python", ("Python",)),
     ("Tableau", ("Tableau",)),
     ("Power BI", ("Power BI",)),
+    ("SAP", ("SAP",)),
+    ("Databricks", ("Databricks",)),
+    ("TypeScript", ("TypeScript",)),
+    ("Node.js", ("Node.js", "NodeJS")),
 )
 _CANONICAL = {alias.casefold(): name for name, aliases in ALIASES for alias in aliases}
-_AMBIGUOUS = {"c", "r", "go"}
+_AMBIGUOUS = {"c", "r", "go", "js", "sap"}
 _TECH_CONTEXT = re.compile(
     r"\b(?:programming|proficiency|code|coding|software|language|experience|stack|"
     r"languages|development|knowledge|expertise|skills|required)\b",
@@ -107,7 +125,8 @@ _LANGUAGE_AFTER = re.compile(
     r"^\s*(?:programming|experience|language|expertise|skills|code)\b", re.I
 )
 _NEGATED = re.compile(
-    r"\b(?:no|not|without|neither|do(?:es)? not|don.t|never|unnecessary|unneeded)\b",
+    r"\b(?:no|not(?! only\b)|without|neither|never|unnecessary|unneeded|"
+    r"(?:do|does|is|are)n['’]t)\b",
     re.I,
 )
 _INSTRUCTION = re.compile(
@@ -120,10 +139,17 @@ _SKILL_USE = re.compile(
     r"\b(?:skills?|requirements?|qualifications?|proficiency|experience|knowledge|familiarity|"
     r"use[ds]?|using|build|create|design|develop(?:ing)?|work(?:ing)? with|"
     r"required|prefer(?:red)?|hands-on|"
-    r"implement|maintain|operate|migrate|stack)\b",
+    r"implement|maintain|operate|migrat\w*|stack|understanding|develop\w*|"
+    r"job details|validate|identify|troubleshoot|hands[- ]on|degree|certif\w*|expertise)\b",
     re.I,
 )
 _SKILL_INCIDENTAL = re.compile(r"\b(?:migration (?:away )?from|moving away from)\b", re.I)
+_INCIDENTAL_SKILL_CONTEXT = re.compile(
+    r"\b(?:conference|webinar|our (?:customers|clients|products)|"
+    r"(?:customers|clients) (?:use|using)|built by others|"
+    r"primary focus of (?:the |our )?[^.;]{1,70}\b(?:group|company|organization|organisation))\b",
+    re.I,
+)
 _LOCATION_CUE = re.compile(
     r"\b(?:location|located|based|office|work (?:in|from|location)|"
     r"resid\w*|must (?:live|be)|(?:position|role)(?: is)? in|onsite|on-site|hybrid in|"
@@ -136,7 +162,33 @@ _INCIDENTAL_LOCATION = re.compile(
     re.I,
 )
 _REMOTE = re.compile(
-    r"\b(?:fully remote|100% remote|remote[- ](?:first|role|position|from)|work from home)\b", re.I
+    r"\b(?:fully remote|100% remote|remote[- ](?:first|role|position|from|within|in|across)|"
+    r"(?:work[ -])?location:\s*remote|work from home|this (?:role|job) is remote)\b",
+    re.I,
+)
+_HYBRID = re.compile(
+    r"\b(?:hybrid (?:role|job|position|in|schedule|work mode)|"
+    r"(?:this (?:role|job) is|work (?:mode|type):)\s*hybrid)\b",
+    re.I,
+)
+_REMOTE_LOCATION = re.compile(
+    r"\b(?:remote (?:from|within|in|across)|work from|remote work (?:from|within|in))\s+"
+    r"(?:anywhere (?:in|within)\s+)?(?P<place>(?:(?:[A-Za-z]\.){2,3}|[^.!?;\n]){1,110})",
+    re.I,
+)
+_RESTRICTION = re.compile(
+    r"\b(?:except|excluding|excludes?|ineligible|not eligible|not (?:available|open)|"
+    r"must (?:live|reside|be (?:based|located|a resident))|residents? only|"
+    r"(?:eligible|authorized) to work in|only (?:in|within)|outside)\b",
+    re.I,
+)
+_DIRECT_LOCATION = re.compile(
+    r"\b(?:(?:work[ -])?locations?\s*:\s*|(?:work\s+)?(?:on[ -]?site|hybrid)\s+in\s+|"
+    r"(?:work|position|role) (?:is )?(?:located|based) in\s+)"
+    r"(?P<place>[^.!?;\n]{1,110}?)"
+    r"(?=[.!?;\n]|$|\s+(?:employment type|job type|work type|duration|"
+    r"location|experience|shift|job description)\s*:?)",
+    re.I,
 )
 _PAY_NUMBER = re.compile(r"(?<![\w.])\d[\d,.]*(?:\s?(?:[kKmM]\b|lakhs?\b|crores?\b))?")
 _PAY_CONTEXT = re.compile(
@@ -162,17 +214,22 @@ _PERIODS: dict[PayPeriod, str] = {
 }
 
 
-def _contexts(text: str, quote: str) -> list[str]:
+def _contexts(text: str, quote: str, *, word_edges: bool = False) -> list[str]:
     """Find occurrences with their local clause, retaining original spelling."""
-    boundary = re.compile(r"(?<=[;!?\n])|(?<!\bU\.S\.)(?<=\.)(?=\s+[A-Z])")
+    boundary = re.compile(r"(?<=[;!?\n])|(?<!\bU\.S\.)(?<=\.)(?=\s+[A-Z])|(?<=,)\s+(?=but\b)")
     offsets = [0, *(hit.start() for hit in boundary.finditer(text)), len(text)]
+    pattern = re.escape(quote)
+    if word_edges and re.match(r"[\w+#]", quote):
+        pattern = r"(?<![\w+#])" + pattern
+    if word_edges and re.search(r"[\w+#]$", quote):
+        pattern += r"(?![\w+#])"
     return [
         text[
             offsets[bisect_right(offsets, hit.start()) - 1] : offsets[
                 bisect_left(offsets, hit.end())
             ]
         ].strip()
-        for hit in re.finditer(re.escape(quote), text)
+        for hit in re.finditer(pattern, text)
     ]
 
 
@@ -180,21 +237,26 @@ def _skill_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w+#]){re.escape(name)}(?![\w+#])", re.I)
 
 
-def _skill_context(text: str, quote: str, alias: str, *, fallback: bool = False) -> bool:
+def _skill_context(text: str, quote: str, alias: str, *, title: bool = False) -> bool:
     pattern = _skill_pattern(alias)
     if not pattern.search(quote):
         return False
-    for clause in _contexts(text, quote):
+    for clause in _contexts(text, quote, word_edges=True):
         if (
             _NEGATED.search(clause)
             or _INSTRUCTION.search(clause)
             or _SKILL_INCIDENTAL.search(clause)
+            or _INCIDENTAL_SKILL_CONTEXT.search(clause)
         ):
             continue
-        if fallback and not _SKILL_USE.search(clause):
+        if not title and not _SKILL_USE.search(clause):
             continue
         if alias.casefold() not in _AMBIGUOUS:
             return True
+        if alias.casefold() in {"js", "sap"}:
+            if " " + alias.upper() + " " in f" {' '.join(re.findall(r'\w+', quote))} ":
+                return True
+            continue
         if not _TECH_CONTEXT.search(clause):
             continue
         named = re.compile(rf"(?<![\w+#]){re.escape(alias.title())}(?![\w+#])")
@@ -208,17 +270,23 @@ def _skill_context(text: str, quote: str, alias: str, *, fallback: bool = False)
     return False
 
 
-def _validate_skills(row: Extraction, posting: PostingInput) -> list[Skill]:
+def _validate_skills(skills: list[Skill], posting: PostingInput, issues: list[str]) -> list[Skill]:
     verified: dict[str, Skill] = {}
-    for skill in row.skills:
+    for skill in skills:
         evidence = skill.evidence
         name = _CANONICAL.get(skill.name.casefold(), skill.name)
         aliases = next((aliases for canonical, aliases in ALIASES if canonical == name), (name,))
         if evidence.source == "location" or not any(
-            _skill_context(getattr(posting, evidence.source), evidence.quote, alias)
+            _skill_context(
+                getattr(posting, evidence.source),
+                evidence.quote,
+                alias,
+                title=evidence.source == "title",
+            )
             for alias in aliases
         ):
-            raise ValueError("unsupported_skill")
+            issues.append("unsupported_skill")
+            continue
         verified.setdefault(name.casefold(), Skill(name=name, evidence=evidence))
     # A small fallback for high-signal terms. Financial and general-language terms
     # are deliberately absent. JS and all other aliases still use word boundaries.
@@ -227,7 +295,7 @@ def _validate_skills(row: Extraction, posting: PostingInput) -> list[Skill]:
             continue
         for alias in aliases:
             for hit in _skill_pattern(alias).finditer(posting.description):
-                if _skill_context(posting.description, hit[0], alias, fallback=True):
+                if _skill_context(posting.description, hit[0], alias):
                     verified[name.casefold()] = Skill(
                         name=name, evidence=Evidence(source="description", quote=hit[0])
                     )
@@ -237,7 +305,9 @@ def _validate_skills(row: Extraction, posting: PostingInput) -> list[Skill]:
     return [verified[key] for key in sorted(verified)]
 
 
-def _validate_salary(salary: Salary | None, posting: PostingInput) -> Salary | None:
+def _validate_salary(
+    salary: Salary | None, posting: PostingInput, issues: list[str]
+) -> Salary | None:
     if salary is None:
         return None
     quote = salary.quote
@@ -259,16 +329,24 @@ def _validate_salary(salary: Salary | None, posting: PostingInput) -> Salary | N
         and not _INSTRUCTION.search(clause)
         for clause in _contexts(posting.description, quote)
     ):
-        raise ValueError("unsupported_salary")
-    if (salary.currency and salary.currency not in currencies) or (
-        salary.period and salary.period not in periods
-    ):
-        raise ValueError("unsupported_pay_unit")
-    # Ambiguous currency symbols and competing units stay unresolved.
+        issues.append("unsupported_salary")
+        return None
+    currency = next(iter(currencies)) if len(currencies) == 1 else None
+    period = next(iter(periods)) if len(periods) == 1 else None
+    if salary.currency and salary.currency not in currencies:
+        issues.append("unsupported_salary_currency")
+        currency = None
+    elif currency is None:
+        issues.append("unknown_salary_currency")
+    if salary.period and salary.period not in periods:
+        issues.append("unsupported_salary_period")
+        period = None
+    elif period is None:
+        issues.append("unknown_salary_period")
     return Salary(
         quote=quote,
-        currency=next(iter(currencies)) if len(currencies) == 1 else None,
-        period=next(iter(periods)) if len(periods) == 1 else None,
+        currency=currency,
+        period=period,
     )
 
 
@@ -290,83 +368,296 @@ def _validate_assessment(assessment: Assessment, posting: PostingInput) -> None:
 
 
 @cache
-def _subdivision_names(country: str) -> frozenset[str]:
-    return frozenset(zone.name for zone in pycountry.subdivisions if zone.country_code == country)
+def _subdivisions(country: str) -> dict[str, str]:
+    return {
+        label: zone.code
+        for zone in pycountry.subdivisions
+        if zone.country_code == country
+        for label in (normalized(zone.name), normalized(zone.code.split("-", 1)[1]))
+    }
 
 
-def _geography(assessment: Assessment, scope: AnalysisScope, posting: PostingInput) -> Assessment:
-    evidence = assessment.evidence
-    if evidence is not None and evidence.source != "location":
-        clauses = _contexts(getattr(posting, evidence.source), evidence.quote)
-        if not any(
-            _LOCATION_CUE.search(clause) and not _INCIDENTAL_LOCATION.search(clause)
-            for clause in clauses
-        ):
-            assessment = Assessment(verdict="unknown", evidence=None)
-            evidence = None
+def _country_terms(scope: AnalysisScope) -> list[str]:
+    return {
+        "US": [scope.country_name, "US", "USA", "U.S.", "U.S.A."],
+        "GB": [scope.country_name, "GB", "UK", "U.K."],
+    }.get(scope.country, [scope.country_name, scope.country])
 
-    if assessment.verdict == "mismatch":
-        assert evidence is not None
-        quoted_target = any(matches(alias, evidence.quote) for alias in scope.location_aliases)
-        if quoted_target and not _NEGATED.search(evidence.quote):
-            return Assessment(verdict="unknown", evidence=evidence)
-        if scope.geographic_scope == "city" and evidence.source == "location":
-            # Country, state and county labels alone cannot prove that a city is excluded.
-            broader = {scope.country, scope.country_name, "USA"}
-            broader.update(_subdivision_names(scope.country))
-            if scope.location:
-                broader.update(scope.location.split(",")[1:])
-            broad_labels = {normalized(value) for value in broader}
-            labels = [normalized(value) for value in evidence.quote.split(",")]
-            if all(label in broad_labels or label.endswith(" county") for label in labels):
-                return Assessment(verdict="unknown", evidence=evidence)
-        return assessment
 
+def _labels(text: str) -> set[str]:
+    return {normalized(part) for part in text.split(",") if normalized(part)}
+
+
+def _region_codes(text: str, scope: AnalysisScope) -> set[str]:
+    subdivisions = _subdivisions(scope.country)
+    return {subdivisions[label] for label in _labels(text) if label in subdivisions}
+
+
+def _has_country(text: str, scope: AnalysisScope) -> bool:
+    for term in _country_terms(scope):
+        if len(term) <= 3:
+            if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text):
+                return True
+        elif matches(term, text):
+            return True
+    return False
+
+
+def _target(text: str, scope: AnalysisScope) -> bool:
     if scope.geographic_scope == "country":
-        country_names = [scope.country_name, scope.country]
-        if scope.country == "US":
-            country_names += ["USA", "United States", "U.S."]
-        if evidence and any(matches(name, evidence.quote) for name in country_names):
-            return Assessment(verdict="match", evidence=evidence)
-        # Local metadata from a country-specific provider supplies national context.
-        # An explicitly remote job still needs affirmative country eligibility.
-        if (
-            posting.provider_country.upper() == scope.country
-            and posting.location
-            and (scope.work_arrangement != "remote" and not _REMOTE.search(posting.description))
-        ):
-            return Assessment(verdict="match", evidence=None)
-        return Assessment(verdict="unknown", evidence=evidence)
-
-    if evidence and any(matches(alias, evidence.quote) for alias in scope.location_aliases):
-        if assessment.verdict == "match" and not _NEGATED.search(evidence.quote):
-            return assessment
-    return Assessment(verdict="unknown", evidence=evidence)
+        return _has_country(text, scope)
+    if not any(matches(alias, text) for alias in scope.location_aliases):
+        return False
+    _, _, region = (scope.location or "").partition(",")
+    requested = _region_codes(region, scope)
+    explicit = _region_codes(text, scope)
+    return not requested or not explicit or bool(requested & explicit)
 
 
-def validate_extraction(row: Extraction, posting: PostingInput, scope: AnalysisScope) -> Decision:
+def _metadata_target(text: str, scope: AnalysisScope) -> bool:
+    if _INSTRUCTION.search(text) or not _target(text, scope):
+        return False
+    if scope.geographic_scope == "country":
+        return True
+    return any(normalized(alias) in _labels(text) for alias in scope.location_aliases)
+
+
+def _city_insufficient(text: str, scope: AnalysisScope, *, metadata: bool) -> bool:
+    labels = _labels(text)
+    subdivisions = _subdivisions(scope.country)
+    broader = {normalized(name) for name in _country_terms(scope)} | subdivisions.keys()
+    county = {label for label in labels if label.endswith(" county")}
+    if not labels or labels <= broader | county:
+        return True
+    if metadata and county:
+        _, _, region = (scope.location or "").partition(",")
+        requested = _region_codes(region, scope)
+        explicit = _region_codes(text, scope)
+        # Provider county hierarchies can name a neighborhood or nearby locality.
+        return not requested or not explicit or bool(requested & explicit)
+    return False
+
+
+def _remote_geography(
+    assessment: Assessment, scope: AnalysisScope, posting: PostingInput
+) -> tuple[Assessment, bool]:
+    evidence = assessment.evidence
+    work_locations = [
+        (hit[0], hit["place"])
+        for hit in _REMOTE_LOCATION.finditer(posting.description)
+        if any(
+            not _NEGATED.search(clause) and not _INSTRUCTION.search(clause)
+            for clause in _contexts(posting.description, hit[0])
+        )
+    ]
+    subdivisions = _subdivisions(scope.country)
+    _, _, region = (scope.location or "").partition(",")
+    requested_regions = _region_codes(region, scope)
+    restricted = bool(_RESTRICTION.search(posting.description))
+
+    def covers(place: str) -> bool:
+        label = normalized(re.sub(r"\bonly\b", "", place, flags=re.I))
+        return (
+            _target(place, scope)
+            or _has_country(place, scope)
+            or (label in subdivisions and subdivisions[label] in requested_regions)
+        )
+
+    compatible = [(quote, place) for quote, place in work_locations if covers(place)]
+    for quote, place in work_locations:
+        if scope.work_arrangement in {"on-site", "hybrid"}:
+            break
+        if restricted or len(compatible) != len(work_locations):
+            break
+        if covers(place):
+            return Assessment(
+                verdict="match", evidence=Evidence(source="description", quote=quote)
+            ), True
+    if (
+        assessment.verdict == "mismatch"
+        and evidence
+        and evidence.source == "description"
+        and (
+            any(
+                (evidence.quote in quote or quote in evidence.quote)
+                and not covers(place)
+                and (not compatible or restricted)
+                and not _city_insufficient(place, scope, metadata=False)
+                for quote, place in work_locations
+            )
+            or (
+                _RESTRICTION.search(evidence.quote)
+                and any(matches(alias, evidence.quote) for alias in scope.location_aliases)
+            )
+        )
+    ):
+        return assessment, False
+    return Assessment(verdict="unknown", evidence=evidence), False
+
+
+def _geography(
+    assessment: Assessment, scope: AnalysisScope, posting: PostingInput, *, remote: bool
+) -> tuple[Assessment, bool]:
+    if remote:
+        return _remote_geography(assessment, scope, posting)
+
+    evidence = assessment.evidence
+    direct = [
+        (hit[0], hit["place"])
+        for hit in _DIRECT_LOCATION.finditer(posting.description)
+        if any(
+            not _INSTRUCTION.search(clause) and not _NEGATED.search(clause)
+            for clause in _contexts(posting.description, hit[0])
+        )
+    ]
+    metadata_match = _metadata_target(posting.location, scope)
+    direct_matches = [
+        quote
+        for quote, place in direct
+        if _target(place, scope) and not _INCIDENTAL_LOCATION.search(quote)
+    ]
+    direct_mismatches = [
+        Evidence(source="description", quote=quote)
+        for quote, place in direct
+        if scope.geographic_scope == "city"
+        and not _target(place, scope)
+        and not _city_insufficient(place, scope, metadata=False)
+        and not _INCIDENTAL_LOCATION.search(quote)
+        and re.fullmatch(r"[^\W\d_][\w' -]*(?:,\s*[\w' -]+)?", place.strip())
+        and all(word[:1].isupper() for word in re.findall(r"[^\W\d_]+", place))
+    ]
+    if evidence and evidence.source != "location":
+        quoted = [
+            place for quote, place in direct if evidence.quote in quote or quote in evidence.quote
+        ]
+        contextual = any(
+            _LOCATION_CUE.search(clause) and not _INCIDENTAL_LOCATION.search(clause)
+            for clause in _contexts(getattr(posting, evidence.source), evidence.quote)
+        )
+        if not quoted and not contextual:
+            evidence = None
+        elif assessment.verdict == "mismatch":
+            direct_mismatches += [
+                evidence
+                for place in (quoted or [evidence.quote])
+                if (not _target(place, scope) or _NEGATED.search(evidence.quote))
+                and (
+                    scope.geographic_scope != "city"
+                    or not _city_insufficient(place, scope, metadata=False)
+                )
+            ]
+    metadata_mismatch = bool(
+        evidence
+        and evidence.source == "location"
+        and assessment.verdict == "mismatch"
+        and not metadata_match
+        and (
+            scope.geographic_scope != "city"
+            or not _city_insufficient(posting.location, scope, metadata=True)
+        )
+    )
+    if (metadata_match or direct_matches) and (direct_mismatches or metadata_mismatch):
+        return Assessment(
+            verdict="unknown", evidence=direct_mismatches[0] if direct_mismatches else evidence
+        ), False
+    if direct_mismatches or metadata_mismatch:
+        return Assessment(
+            verdict="mismatch", evidence=direct_mismatches[0] if direct_mismatches else evidence
+        ), False
+    if direct_matches:
+        return Assessment(
+            verdict="match", evidence=Evidence(source="description", quote=direct_matches[0])
+        ), False
+    if metadata_match:
+        # Retain the short exact alias when it occurs verbatim in metadata.
+        quote = next(
+            (
+                hit[0]
+                for alias in [*scope.location_aliases, *_country_terms(scope)]
+                if (hit := _skill_pattern(alias).search(posting.location))
+            ),
+            posting.location[:160],
+        )
+        return Assessment(verdict="match", evidence=Evidence(source="location", quote=quote)), False
+    if (
+        evidence
+        and evidence.source != "location"
+        and assessment.verdict == "match"
+        and _target(evidence.quote, scope)
+        and not _NEGATED.search(evidence.quote)
+    ):
+        return assessment, False
+    if (
+        scope.geographic_scope == "country"
+        and posting.provider_country.upper() == scope.country
+        and posting.location
+        and scope.work_arrangement != "remote"
+    ):
+        return Assessment(verdict="match"), False
+    return Assessment(verdict="unknown", evidence=evidence), False
+
+
+def validate_extraction(
+    row: Extraction, posting: PostingInput, scope: AnalysisScope, *, issues: list[str] | None = None
+) -> Decision:
+    if row.posting_id != posting.posting_id:
+        raise ValueError("unknown_or_missing_id")
     if len(row.constraints) != len(scope.constraints):
         raise ValueError("missing_constraint")
-    for assessment in [
-        row.role,
-        row.geography,
-        row.seniority,
-        row.work_arrangement,
-        *row.constraints,
-    ]:
-        _validate_assessment(assessment, posting)
-    if row.role.evidence and row.role.evidence.source == "location":
-        raise ValueError("unsupported_role")
-    geography = _geography(row.geography, scope, posting)
-    salary = _validate_salary(row.salary, posting)
-    checks = {"role": row.role.verdict, "geography": geography.verdict}
-    if scope.seniority:
-        checks["seniority"] = row.seniority.verdict
-    if scope.work_arrangement:
-        checks["work_arrangement"] = row.work_arrangement.verdict
-    checks.update(
-        {f"constraint_{index}": value.verdict for index, value in enumerate(row.constraints)}
+    field_issues = list(issues or [])
+
+    def verify(name: str, assessment: Assessment) -> Assessment:
+        try:
+            _validate_assessment(assessment, posting)
+            if name == "role" and assessment.evidence and assessment.evidence.source == "location":
+                raise ValueError("unsupported_role")
+        except ValueError as error:
+            field_issues.append(f"{name}:{error}")
+            return _unknown()
+        return assessment
+
+    role = verify("role", row.role)
+    geography = verify("geography", row.geography)
+    seniority = verify("seniority", row.seniority)
+    arrangement = verify("work_arrangement", row.work_arrangement)
+    constraints = [
+        verify(f"constraint_{index}", value) for index, value in enumerate(row.constraints)
+    ]
+
+    def first_mention(pattern: re.Pattern[str]) -> str | None:
+        return next(
+            (
+                hit[0]
+                for hit in pattern.finditer(posting.description)
+                if any(
+                    not _NEGATED.search(clause) and not _INSTRUCTION.search(clause)
+                    for clause in _contexts(posting.description, hit[0])
+                )
+            ),
+            None,
+        )
+
+    hybrid_evidence = first_mention(_HYBRID)
+    remote_evidence = first_mention(_REMOTE) if not hybrid_evidence else None
+    arrangement_evidence = hybrid_evidence or remote_evidence
+    if arrangement_evidence and scope.work_arrangement:
+        advertised = "hybrid" if hybrid_evidence else "remote"
+        arrangement = Assessment(
+            verdict="match" if scope.work_arrangement == advertised else "mismatch",
+            evidence=Evidence(source="description", quote=arrangement_evidence),
+        )
+    remote = bool(remote_evidence) or (
+        scope.work_arrangement == "remote" and arrangement.verdict == "match"
     )
+    geography, remote_eligible = _geography(geography, scope, posting, remote=remote)
+    salary = _validate_salary(row.salary, posting, field_issues)
+    skills = _validate_skills(row.skills, posting, field_issues)
+    checks = {"role": role.verdict, "geography": geography.verdict}
+    if scope.seniority:
+        checks["seniority"] = seniority.verdict
+    if scope.work_arrangement:
+        checks["work_arrangement"] = arrangement.verdict
+    checks.update({f"constraint_{index}": value.verdict for index, value in enumerate(constraints)})
     relevance: Relevance = "relevant"
     if "mismatch" in checks.values():
         relevance = "irrelevant"
@@ -374,13 +665,67 @@ def validate_extraction(row: Extraction, posting: PostingInput, scope: AnalysisS
         relevance = "uncertain"
     return Decision.model_validate(
         {
-            **row.model_dump(),
+            "posting_id": row.posting_id,
+            "role": role,
             "geography": geography,
+            "seniority": seniority,
+            "work_arrangement": arrangement,
+            "constraints": constraints,
             "salary": salary,
-            "skills": _validate_skills(row, posting),
+            "salary_comparable": bool(
+                salary
+                and salary.currency
+                and salary.period
+                and not any("salary" in issue for issue in field_issues)
+            ),
+            "skills": skills,
             "relevance": relevance,
             "reasons": [f"{name}_{value}" for name, value in checks.items() if value != "match"],
+            "remote_eligible": remote_eligible,
+            "field_issues": sorted(field_issues),
         }
+    )
+
+
+def decode_extraction(
+    raw: dict[str, object], posting: PostingInput, scope: AnalysisScope
+) -> Decision:
+    """Decode optional fields independently of the structural row schema."""
+    core = raw.copy()
+    skill_claims = core.pop("skills", [])
+    legacy_salary = core.pop("salary", None)
+    quote = core.pop("salary_quote", None)
+    row = Extraction.model_validate(core)
+    issues: list[str] = []
+    skills: list[Skill] = []
+    if not isinstance(skill_claims, list):
+        issues.append("invalid_skills_schema")
+    else:
+        limit = 14
+        if len(skill_claims) > limit:
+            issues.append("skill_limit")
+        for claim in skill_claims[:limit]:
+            try:
+                skills.append(Skill.model_validate(claim))
+            except ValidationError:
+                issues.append("invalid_skill_schema")
+    salary = None
+    if quote is not None or legacy_salary is not None:
+        pay = {"quote": quote, "currency": None, "period": None}
+        if quote is None and isinstance(legacy_salary, dict):
+            pay = legacy_salary
+        try:
+            salary = Salary.model_validate(pay)
+        except ValidationError:
+            issues.append("invalid_salary_schema")
+            try:
+                salary = Salary.model_validate(
+                    {"quote": pay.get("quote"), "currency": None, "period": None}
+                )
+            except ValidationError:
+                pass
+    return validate_extraction(
+        row.model_copy(update={"salary": salary, "skills": skills}), posting, scope, issues=issues
     )
 
 

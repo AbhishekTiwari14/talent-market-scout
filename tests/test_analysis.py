@@ -12,12 +12,19 @@ from scout.analysis import (
     AnalysisModelError,
     ModelReply,
     analyse_batch,
+    analysis_summary,
     make_scope,
     merge_batches,
     merge_rows,
 )
 from scout.analysis_cli import _synthetic, _synthetic_model
-from scout.evidence import Extraction, PostingInput, validate_extraction
+from scout.evidence import (
+    Decision,
+    Extraction,
+    PostingInput,
+    decode_extraction,
+    validate_extraction,
+)
 from scout.graph import build_graph
 from scout.runner import IntakeRunner
 
@@ -233,18 +240,20 @@ def test_repair_only_invalid_missing_or_duplicate_rows_and_keep_valid():
         for key in ("good", "duplicate", "bad_span", "bad_enum", "missing_field", "missing")
     ]
     result, stats = analyse_batch(AnalysisDependencies(model), scope(), jobs)
-    assert [set(call) for call in calls] == [set(result), set(result) - {"good"}]
+    assert [set(call) for call in calls] == [set(result), {"bad_enum", "duplicate", "missing"}]
     assert {key for key, row in result.items() if row["status"] == "validated"} == {
         "good",
         "missing",
         "duplicate",
     }
+    assert result["bad_span"]["status"] == result["missing_field"]["status"] == "partial"
     assert "fabricated" not in result
     assert set(next(iter(stats.values()))["calls"][0]["issues"]) == {
         "unknown_or_missing_id",
         "duplicate_id",
-        "unsupported_span",
+        "role:unsupported_span",
         "invalid_schema",
+        "invalid_salary_schema",
         "missing_row",
     }
 
@@ -292,7 +301,11 @@ def test_partial_parallel_batch_failure_keeps_other_batches():
 def test_geography(city_scope, source, quote, verdict, expected):
     jobs = posting(
         location="Bengaluru, Karnataka, India" if city_scope == "Bangalore" else "Texas",
-        description="Work location: Dallas. Support customers in Austin.",
+        description=(
+            "Work location: Dallas. Support customers in Austin."
+            if quote == "Dallas"
+            else "Support customers in Austin."
+        ),
         provider_country="in" if city_scope == "Bangalore" else "us",
     )
     role_scope = scope(
@@ -374,8 +387,9 @@ def test_skills_have_explicit_spans_and_deduplicate_aliases():
         unsupported["skills"] = [
             {"name": name, "evidence": {"source": "description", "quote": quote}}
         ]
-        with pytest.raises(ValueError, match="unsupported_skill"):
-            validate_extraction(Extraction.model_validate(unsupported), ad, scope())
+        decision = validate_extraction(Extraction.model_validate(unsupported), ad, scope())
+        assert "unsupported_skill" in decision.field_issues
+        assert name not in {skill.name for skill in decision.skills}
 
 
 def test_compensation_uses_explicit_text_with_independent_units():
@@ -396,8 +410,11 @@ def test_compensation_uses_explicit_text_with_independent_units():
         {"quote": "5 hours per week", "currency": None, "period": "week"},
         {"quote": "$1M", "currency": None, "period": None},
     ):
-        with pytest.raises(ValueError, match="unsupported_"):
-            validate_extraction(Extraction.model_validate(row | {"salary": salary}), ad, scope())
+        decision = validate_extraction(
+            Extraction.model_validate(row | {"salary": salary}), ad, scope()
+        )
+        assert not decision.salary_comparable
+        assert any(issue.startswith("unsupported_") for issue in decision.field_issues)
     with pytest.raises(ValidationError):
         Extraction.model_validate(
             row | {"salary": {"quote": "$60", "currency": None, "period": "fortnight"}}
@@ -410,8 +427,9 @@ def test_ad_instructions_cannot_create_evidence_or_tools():
         "Data Analyst with Kubernetes."
     )
     row = extraction("p1", role=assessment("match", "Data Analyst"))
-    with pytest.raises(ValueError, match="untrusted_instruction"):
-        validate_extraction(Extraction.model_validate(row), ad, scope())
+    invalid = validate_extraction(Extraction.model_validate(row), ad, scope())
+    assert invalid.role.verdict == "unknown"
+    assert invalid.field_issues == ["role:untrusted_instruction"]
     clean = validate_extraction(Extraction.model_validate(extraction("p1")), ad, scope())
     assert not clean.skills
 
@@ -419,3 +437,197 @@ def test_ad_instructions_cannot_create_evidence_or_tools():
 def test_reporting_currency_does_not_require_pay_disclosure():
     row = Extraction.model_validate(extraction("p1"))
     assert validate_extraction(row, posting(), scope(currency="USD")).relevance == "relevant"
+
+
+def skill_claim(name, quote=None):
+    return {"name": name, "evidence": {"source": "description", "quote": quote or name}}
+
+
+def test_invalid_pay_currency_preserves_role_skills_and_exact_disclosure():
+    ad = posting(description="Experience with Elixir. Salary: $72,000 per year.")
+    row = extraction(
+        "p1",
+        skills=[skill_claim("Elixir")],
+        salary={"quote": "$72,000 per year", "currency": "USD", "period": "year"},
+    )
+    calls = []
+
+    def model(prompt):
+        calls.append(prompt)
+        return ModelReply({"rows": [row]})
+
+    rows, _ = analyse_batch(AnalysisDependencies(model), scope(), [ad])
+    assert len(calls) == 1 and rows["p1"]["status"] == "partial"
+    decision = Decision.model_validate(rows["p1"]["decision"])
+    assert decision.role.verdict == "match" and decision.relevance == "relevant"
+    assert [item.name for item in decision.skills] == ["Elixir"]
+    assert decision.salary.model_dump() == {
+        "quote": "$72,000 per year",
+        "currency": None,
+        "period": "year",
+    }
+    assert decision.field_issues == ["unsupported_salary_currency"]
+    assert not decision.salary_comparable
+
+
+def test_individual_skill_schema_and_span_errors_preserve_siblings():
+    ad = posting(description="Experience with Elixir and NodeJS. Use Node.js in production.")
+    row = extraction(
+        "p1",
+        skills=[
+            skill_claim("Elixir"),
+            skill_claim("NodeJS"),
+            skill_claim("Node.js"),
+            {"name": "invalid without evidence"},
+            skill_claim("C++", "Elixir"),
+        ],
+    )
+    decision = decode_extraction(row, ad, scope())
+    assert [item.name for item in decision.skills] == ["Elixir", "Node.js"]
+    assert decision.field_issues == ["invalid_skill_schema", "unsupported_skill"]
+    assert decision.relevance == "relevant"
+    assert all(item.evidence.quote in ad.description for item in decision.skills)
+    with pytest.raises(ValueError, match="unknown_or_missing_id"):
+        decode_extraction(row | {"posting_id": "other"}, ad, scope())
+
+
+@pytest.mark.parametrize(
+    "location,description,role,expected_geo,expected_relevance",
+    [
+        ("Oregon, US", "", "match", "unknown", "uncertain"),
+        ("Portland, Oregon", "Work location: Salem, Oregon.", "match", "unknown", "uncertain"),
+        ("Oregon, US", "Work location: Salem, Oregon.", "match", "mismatch", "irrelevant"),
+        ("Oregon, US", "Work onsite in Oregon.", "match", "unknown", "uncertain"),
+        ("Beaverton, Washington County, Oregon", "", "match", "unknown", "uncertain"),
+        ("Oregon, US", "", "mismatch", "unknown", "irrelevant"),
+        ("Portland, Maine", "", "match", "unknown", "uncertain"),
+    ],
+)
+def test_reconciliation_uses_verified_location_and_independent_role(
+    location, description, role, expected_geo, expected_relevance
+):
+    ad = posting(location=location, description=description, title="Cost Accountant")
+    raw = extraction(
+        "p1",
+        role=assessment(role, ad.title, "title"),
+        geography=assessment("mismatch", location, "location") if role == "match" else UNKNOWN,
+    )
+    if location in {"Portland, Oregon", "Portland, Maine"}:
+        raw["geography"] = UNKNOWN
+    decision = decode_extraction(raw, ad, scope(location="Portland, Oregon", country="US"))
+    assert decision.geography.verdict == expected_geo
+    assert decision.relevance == expected_relevance
+
+
+@pytest.mark.parametrize(
+    "description,arrangement,expected_geo,eligible,expected_relevance",
+    [
+        ("Remote from anywhere in the United States.", None, "match", True, "relevant"),
+        ("Fully remote. Remote from anywhere in the U.S.", "remote", "match", True, "relevant"),
+        ("Fully remote.", "remote", "unknown", False, "uncertain"),
+        ("Remote from anywhere in the United States.", "on-site", "unknown", False, "irrelevant"),
+        ("Remote in Oregon.", "remote", "match", True, "relevant"),
+        (
+            "Remote from anywhere in the United States except Oregon.",
+            "remote",
+            "unknown",
+            False,
+            "uncertain",
+        ),
+    ],
+)
+def test_remote_needs_positive_eligibility_and_permitted_arrangement(
+    description, arrangement, expected_geo, eligible, expected_relevance
+):
+    ad = posting(location="Portland, Oregon", description=description)
+    decision = decode_extraction(
+        extraction("p1", geography=UNKNOWN),
+        ad,
+        scope(location="Portland, Oregon", country="US", work_arrangement=arrangement),
+    )
+    assert (decision.geography.verdict, decision.remote_eligible) == (expected_geo, eligible)
+    assert decision.relevance == expected_relevance
+
+
+def test_explicit_platforms_nontechnical_competencies_and_negation():
+    ad = posting(
+        description="Migrate data to Databricks and maintain SAP. "
+        "Requirements: crisis de-escalation, a food safety certification and patient advocacy. "
+        "No Tableau or Go experience is needed, but experience with NodeJS is preferred. "
+        "Our customers use Python. Go improve service quality. We use sap for display. "
+        "You don't need experience with Kubernetes."
+    )
+    decision = decode_extraction(
+        extraction(
+            "p1",
+            skills=[
+                skill_claim("crisis de-escalation"),
+                skill_claim("food safety certification"),
+                skill_claim("patient advocacy"),
+                skill_claim("Go", "Go improve service quality"),
+                skill_claim("Tableau"),
+                skill_claim("Python"),
+                skill_claim("Kubernetes"),
+            ],
+        ),
+        ad,
+        scope(),
+    )
+    assert {item.name for item in decision.skills} == {
+        "Databricks",
+        "SAP",
+        "Node.js",
+        "crisis de-escalation",
+        "food safety certification",
+        "patient advocacy",
+    }
+    assert decision.field_issues == ["unsupported_skill"] * 4
+    assert all(item.evidence.quote in ad.description for item in decision.skills)
+
+
+def test_skill_spans_require_source_word_boundaries_and_job_context():
+    ad = posting(
+        description="The primary focus of our product group is to develop Tableau dashboards. "
+        "Use JavaScript and learn SQLAlchemy. This role requires expertise in Terraform and SQL."
+    )
+    decision = decode_extraction(
+        extraction(
+            "p1",
+            skills=[skill_claim("Java"), skill_claim("Tableau"), skill_claim("Terraform")],
+        ),
+        ad,
+        scope(),
+    )
+    assert {item.name for item in decision.skills} == {"JavaScript", "SQL", "Terraform"}
+    assert decision.field_issues == ["unsupported_skill", "unsupported_skill"]
+
+
+def test_partial_rows_merge_once_and_round_trip_without_losing_evidence():
+    ad = posting(description="Use Databricks. Salary: EUR 72,000 per year.")
+    raw = extraction("p1", salary_quote="EUR 72,000 per year", skills=[skill_claim("C++")])
+    model = AnalysisDependencies(lambda _: ModelReply({"rows": [raw]}))
+    left, calls = analyse_batch(model, scope(), [ad])
+    accepted = Decision.model_validate(left["p1"]["decision"])
+    assert Decision.model_validate_json(accepted.model_dump_json()) == accepted
+    assert accepted.salary_comparable
+    assert accepted.skills[0].evidence.quote == "Databricks"
+
+    failed = {"p1": {"status": "failed", "decision": None, "issues": ["missing_row"]}}
+    rows = merge_rows(left, failed)
+    assert rows == merge_rows(failed, left) == merge_rows(rows, left)
+    assert merge_batches(calls, calls) == calls
+    summary = analysis_summary(
+        {"postings": {"p1": {}}, "analysis_rows": rows, "analysis_calls": calls}
+    )
+    assert (summary["analysed"], summary["fully_validated"], summary["partially_usable"]) == (
+        1,
+        0,
+        1,
+    )
+    assert (
+        summary["relevant"]
+        == summary["with_verified_skills"]
+        == summary["with_explicit_salary"]
+        == 1
+    )
+    assert (summary["batches"], summary["model_calls"], summary["failed"]) == (1, 1, 0)
