@@ -17,7 +17,6 @@ from typing import cast
 from uuid import UUID, uuid4
 
 import httpx
-from dotenv import dotenv_values
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
@@ -38,7 +37,7 @@ from scout.intake import Clarification, IntakeError, IntakeModel, configured_int
 from scout.metrics import MarketMetrics, inspect_metrics
 from scout.probe import gemini, measured
 from scout.search import SearchDependencies, SearchLimits
-from scout.settings import Settings, SettingsError
+from scout.settings import Settings, SettingsError, model_names, runtime_values
 from scout.writer import OFFLINE_WRITER, Writer, configured_writer
 
 
@@ -199,13 +198,13 @@ def resume_lock(db: Path) -> Iterator[None]:
         yield
 
 
-def gemini_credentials() -> tuple[str, str]:
-    values = dotenv_values(Path.cwd() / ".env")
-    key = (os.environ.get("GOOGLE_API_KEY", values.get("GOOGLE_API_KEY")) or "").strip()
+def gemini_credentials(*, analysis: bool = False) -> tuple[str, str]:
+    values = runtime_values()
+    key = values.get("GOOGLE_API_KEY", "").strip()
     if not key:
         raise IntakeError("Set GOOGLE_API_KEY in the local environment or .env")
-    model_id = (os.environ.get("SCOUT_MODEL", values.get("SCOUT_MODEL")) or "").strip()
-    return model_id or "gemini-3.5-flash-lite", key
+    primary, override = model_names(values)
+    return (override if analysis and override else primary), key
 
 
 def local_model() -> IntakeModel:
@@ -252,7 +251,7 @@ def live_search(
     try:
         model = gemini(settings)
         analysis_model = GeminiAnalysis(
-            settings.scout_model, settings.google_api_key, analysis_budget
+            settings.analysis_model, settings.google_api_key, analysis_budget
         )
     except Exception:
         raise IntakeError("Could not initialize the configured Gemini model") from None

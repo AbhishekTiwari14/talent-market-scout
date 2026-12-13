@@ -631,8 +631,18 @@ def test_analysis_only_reads_completed_source_and_writes_separate_thread(tmp_pat
             self.requests += 1
             return analysis_rows(prompt)
 
-    monkeypatch.setattr("scout.analysis_cli.GeminiAnalysis", lambda *_: FakeGemini())
-    monkeypatch.setattr("scout.analysis_cli.gemini_credentials", lambda: ("fake-model", "fake-key"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ADZUNA_APP_ID", raising=False)
+    monkeypatch.delenv("ADZUNA_APP_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "fixture-key")
+    monkeypatch.setenv("SCOUT_MODEL", "primary-model")
+    monkeypatch.setenv("SCOUT_ANALYSIS_MODEL", "analysis-model")
+
+    def create_analysis(model, key, budget):
+        assert (model, key, budget) == ("analysis-model", "fixture-key", 1)
+        return FakeGemini()
+
+    monkeypatch.setattr("scout.analysis_cli.GeminiAnalysis", create_analysis)
     args = [
         "analyse",
         "--source",

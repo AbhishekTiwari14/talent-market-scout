@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from json import JSONDecodeError
 from threading import Lock
@@ -15,6 +16,7 @@ from langsmith import tracing_context
 from scout.analysis import AnalysisModelError, ModelReply
 from scout.evidence import ExtractionBatch
 from scout.gemini import gemini_model
+from scout.gemini_rate import FLASH_38, FLASH_38_WINDOW
 
 
 def _error_code(error: BaseException) -> str:
@@ -96,6 +98,7 @@ class StructuredGemini:
         *,
         writer_diagnostics: bool = False,
         transport: httpx.BaseTransport | httpx2.BaseTransport | None = None,
+        pace: Callable[[], None] | None = None,
     ) -> None:
         self.requests = 0
         self._writer_diagnostics = writer_diagnostics
@@ -107,6 +110,8 @@ class StructuredGemini:
                 if self.requests >= budget:
                     raise AnalysisModelError("model_budget")
                 self.requests += 1
+            if pace is not None:
+                pace()
 
         def status(response: httpx.Response | httpx2.Response) -> None:
             self.http_status = response.status_code
@@ -167,4 +172,5 @@ class StructuredGemini:
 class GeminiAnalysis(StructuredGemini):
     def __init__(self, model_id: str, api_key: str, budget: int) -> None:
         # Keep valid rows when another row fails local validation.
-        super().__init__(model_id, api_key, budget, ExtractionBatch.model_json_schema())
+        pace = FLASH_38_WINDOW.reserve if model_id.removeprefix("models/") == FLASH_38 else None
+        super().__init__(model_id, api_key, budget, ExtractionBatch.model_json_schema(), pace=pace)

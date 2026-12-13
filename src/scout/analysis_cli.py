@@ -172,7 +172,7 @@ def _analyse(args: argparse.Namespace) -> int:
                 if field in saved:
                     metadata[field] = saved[field]
         try:
-            live = GeminiAnalysis(*gemini_credentials(), args.gemini_budget)
+            live = GeminiAnalysis(*gemini_credentials(analysis=True), args.gemini_budget)
         except IntakeError:
             raise
         except Exception:
