@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sqlite3
@@ -20,7 +21,7 @@ from scout.metrics import RECENT_DAYS, Confidence, confidence
 from scout.runner import completed_brief, read_checkpoint, replay_brief
 
 Sample = Literal["clear", "ambiguous"]
-Profile = Literal["p8", "historical"]
+Profile = Literal["p8", "historical", "manchester"]
 MARKETS: dict[Sample, tuple[str, str, str, str, str, str | None]] = {
     "clear": (
         "Data Analyst, London, United Kingdom, salary in GBP",
@@ -59,6 +60,17 @@ HISTORICAL_QUESTIONS = (
     "What specific engineering discipline or role title are you looking for?",
     "Should the search cover the entire area you named or a specific city?",
 )
+MANCHESTER_REQUEST = "Engineer, Manchester, United Kingdom"
+MANCHESTER_ANSWER = "Software Engineer, Manchester, United Kingdom. Report salaries in GBP."
+MANCHESTER_QUESTION_ID = "4c81b635-76a9-4961-ab77-a9aaa32026d5"
+MANCHESTER_QUESTIONS = (
+    "Could you specify the engineering discipline (e.g., Software, Mechanical, Civil) for the role?",
+)
+MANCHESTER_TIME = datetime.fromisoformat("2026-12-13T13:14:39.805284+00:00")
+MANCHESTER_EXPORT_SHA256 = {
+    "brief.json": "57c8bbe39114eeb7f76102579647cfa3b482fce5867f164ca645b7b79211684e",
+    "brief.md": "1b063d1b4653795f5a51b5abba4d1d65e434d21f09e770a2b17bc874a7bdccc0",
+}
 _LOW_CAPS = {
     "material source conflict",
     "conflicting compensation evidence",
@@ -219,8 +231,19 @@ def _check_findings(brief: MarketBrief, currency: str) -> None:
 
 
 def validate_sample(directory: Path, market: Sample, profile: Profile = "p8") -> MarketBrief:
-    markets = HISTORICAL_MARKETS if profile == "historical" else MARKETS
-    request, role, city, country, currency, answer = markets[market]
+    if profile == "manchester":
+        _require(market == "ambiguous", "The Manchester profile is only valid for ambiguous")
+        request, role, city, country, currency, answer = (
+            MANCHESTER_REQUEST,
+            "Software Engineer",
+            "Manchester",
+            "GB",
+            "GBP",
+            MANCHESTER_ANSWER,
+        )
+    else:
+        markets = HISTORICAL_MARKETS if profile == "historical" else MARKETS
+        request, role, city, country, currency, answer = markets[market]
     raw = (directory / "brief.json").read_text(encoding="utf-8")
     questions = (directory / "questions.json").read_text(encoding="utf-8")
     markdown = (directory / "brief.md").read_text(encoding="utf-8")
@@ -272,6 +295,39 @@ def validate_sample(directory: Path, market: Sample, profile: Profile = "p8") ->
                 and entry.questions == HISTORICAL_QUESTIONS,
                 "Historical questions differ from the pinned clarification",
             )
+    if profile == "manchester":
+        entry = notes.clarifications[0]
+        _require(
+            entry.question_id == MANCHESTER_QUESTION_ID
+            and entry.questions == MANCHESTER_QUESTIONS
+            and brief.reporting_period.as_of == MANCHESTER_TIME
+            and brief.reporting_period.requested_days == 30
+            and notes.generation_mode == "gemini"
+            and brief.recommendations.salary.currency == "GBP",
+            "Manchester run provenance differs from the pinned research",
+        )
+        query = notes.queries[0]
+        page = query.pages[0]
+        _require(
+            (query.title, query.location, query.country, query.geographic_scope, query.window_days)
+            == ("Software Engineer", "Manchester", "gb", "city", 30)
+            and (page.provider_total, page.fetched, page.duplicates, page.outcome)
+            == (186, 50, 1, "success")
+            and (
+                notes.counts.fetched,
+                notes.counts.unique,
+                notes.counts.relevant,
+                notes.counts.uncertain,
+                notes.counts.irrelevant,
+                notes.counts.failed,
+                notes.counts.partial,
+            )
+            == (50, 49, 45, 1, 3, 0, 20),
+            "Manchester search accounting differs from the pinned research",
+        )
+        for name, expected in MANCHESTER_EXPORT_SHA256.items():
+            digest = hashlib.sha256((directory / name).read_bytes().replace(b"\r\n", b"\n"))
+            _require(digest.hexdigest() == expected, "Manchester export digest differs from review")
     pages = [page for query in notes.queries for page in query.pages]
     successful = [page for page in pages if page.outcome == "success"]
     _require(
@@ -351,7 +407,9 @@ def main() -> int:
     parser.add_argument("--clear-thread")
     parser.add_argument("--ambiguous-thread")
     parser.add_argument("--clear-profile", choices=("p8", "historical"), default="p8")
-    parser.add_argument("--ambiguous-profile", choices=("p8", "historical"), default="p8")
+    parser.add_argument(
+        "--ambiguous-profile", choices=("p8", "historical", "manchester"), default="p8"
+    )
     args = parser.parse_args()
     if args.checkpoint and (args.clear_checkpoint or args.ambiguous_checkpoint):
         parser.error("Use a shared checkpoint or market-specific checkpoints.")

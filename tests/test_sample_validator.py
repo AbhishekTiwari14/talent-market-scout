@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from scout.runner import replay_brief
 from scout.sample_validator import validate_sample
 
 SAMPLES = Path(__file__).resolve().parents[1] / "samples"
+AUSTIN = Path(__file__).resolve().parents[1] / "examples" / "austin"
 
 
 @pytest.fixture
@@ -52,16 +54,22 @@ def test_consistent_public_export(directory: Path) -> None:
 
 def test_published_historical_profiles() -> None:
     clear = validate_sample(SAMPLES / "clear", "clear", "historical")
-    ambiguous = validate_sample(SAMPLES / "ambiguous", "ambiguous", "historical")
+    ambiguous = validate_sample(AUSTIN, "ambiguous", "historical")
+    manchester = validate_sample(SAMPLES / "ambiguous", "ambiguous", "manchester")
     assert (clear.run_notes.counts.relevant, ambiguous.run_notes.counts.relevant) == (46, 17)
+    assert manchester.run_notes.counts.relevant == 45
     with pytest.raises(ValueError, match="Unexpected clarification route"):
-        validate_sample(SAMPLES / "ambiguous", "ambiguous", "p8")
+        validate_sample(AUSTIN, "ambiguous", "p8")
     with pytest.raises(ValueError, match="Unexpected request or market scope"):
         validate_sample(SAMPLES / "clear", "ambiguous", "historical")
+    with pytest.raises(ValueError, match="Unexpected request or market scope"):
+        validate_sample(SAMPLES / "ambiguous", "ambiguous", "historical")
+    with pytest.raises(ValueError, match="only valid for ambiguous"):
+        validate_sample(SAMPLES / "clear", "clear", "manchester")
 
 
 def test_historical_question_tampering_rejected_in_both_documents(tmp_path: Path) -> None:
-    directory = shutil.copytree(SAMPLES / "ambiguous", tmp_path / "ambiguous")
+    directory = shutil.copytree(AUSTIN, tmp_path / "ambiguous")
     brief_path = directory / "brief.json"
     original = json.loads(brief_path.read_text(encoding="utf-8"))
     questions = original["run_notes"]["clarifications"]
@@ -74,6 +82,61 @@ def test_historical_question_tampering_rejected_in_both_documents(tmp_path: Path
     )
     with pytest.raises(ValueError, match="Historical questions differ"):
         validate_sample(directory, "ambiguous", "historical")
+
+
+@pytest.mark.parametrize("field", ["question", "answer"])
+def test_manchester_question_and_answer_are_pinned_in_both_files(
+    tmp_path: Path, field: str
+) -> None:
+    directory = shutil.copytree(SAMPLES / "ambiguous", tmp_path / "ambiguous")
+    brief_path = directory / "brief.json"
+    brief = json.loads(brief_path.read_text(encoding="utf-8"))
+    clarifications = brief["run_notes"]["clarifications"]
+    if field == "question":
+        clarifications[0]["questions"][0] = "What kind of software do you build?"
+    else:
+        clarifications[0]["answer"] = "Software Engineer, Manchester, United Kingdom."
+    changed = json.dumps(brief, ensure_ascii=False)
+    brief_path.write_text(changed, encoding="utf-8")
+    (directory / "questions.json").write_text(
+        json.dumps(clarifications, ensure_ascii=False), encoding="utf-8"
+    )
+    (directory / "brief.md").write_text(
+        render_markdown(MarketBrief.model_validate_json(changed)), encoding="utf-8"
+    )
+    with pytest.raises(ValueError):
+        validate_sample(directory, "ambiguous", "manchester")
+
+
+@pytest.mark.parametrize("field", ["salary", "confidence", "reference"])
+def test_manchester_frozen_pair_rejects_coherent_edits(tmp_path: Path, field: str) -> None:
+    directory = shutil.copytree(SAMPLES / "ambiguous", tmp_path / "ambiguous")
+    path = directory / "brief.json"
+    brief = json.loads(path.read_text(encoding="utf-8"))
+    if field == "salary":
+        for name in ("strict_p25", "strict_median", "strict_p75"):
+            fact = next(item for item in brief["insights"] if item["id"] == name)
+            fact["value"] = str(Decimal(fact["value"]) + 1000)
+    elif field == "confidence":
+        brief["insights"][0]["confidence"]["explanation"] = "All source fields are verified."
+    else:
+        relevant = next(item for item in brief["insights"] if item["id"] == "relevant")
+        relevant["support_key"] = "missing_reference"
+    changed = json.dumps(brief, ensure_ascii=False)
+    path.write_text(changed, encoding="utf-8")
+    if field != "reference":
+        (directory / "brief.md").write_text(
+            render_markdown(MarketBrief.model_validate_json(changed)), encoding="utf-8"
+        )
+    with pytest.raises(ValueError):
+        validate_sample(directory, "ambiguous", "manchester")
+
+
+def test_manchester_canonical_markdown_is_required(tmp_path: Path) -> None:
+    directory = shutil.copytree(SAMPLES / "ambiguous", tmp_path / "ambiguous")
+    (directory / "brief.md").write_text("Edited display copy\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Markdown differs from canonical rendering"):
+        validate_sample(directory, "ambiguous", "manchester")
 
 
 def test_historical_fabricated_evidence_id_rejected(tmp_path: Path) -> None:

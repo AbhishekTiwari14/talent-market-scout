@@ -1,10 +1,9 @@
 [
   {
-    "question_id": "5ac60985-7f4e-420d-9521-d7530fd656e0",
+    "question_id": "4c81b635-76a9-4961-ab77-a9aaa32026d5",
     "questions": [
-      "What specific engineering discipline or role title are you looking for?",
-      "Should the search cover the entire area you named or a specific city?"
+      "Could you specify the engineering discipline (e.g., Software, Mechanical, Civil) for the role?"
     ],
-    "answer": "Software Engineer, Austin, Texas"
+    "answer": "Software Engineer, Manchester, United Kingdom. Report salaries in GBP."
   }
 ]
