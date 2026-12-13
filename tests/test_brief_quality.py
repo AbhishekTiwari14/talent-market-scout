@@ -228,7 +228,13 @@ def test_writer_client_and_request_construction_diagnostics(monkeypatch):
     assert call["diagnostic"] == "client_initialization"
     assert call["invoked"] is False and call["http_attempts"] == 0
 
-    adapter = configured_writer("gemini-3.5-flash-lite", "fixture-key", 1)
+    def reject(request):
+        pytest.fail("Request construction test unexpectedly reached HTTP")
+
+    monkeypatch.setenv("GOOGLE_GENAI_HTTP_CLIENT", "httpx2")
+    adapter = configured_writer(
+        "gemini-3.5-flash-lite", "fixture-key", 1, transport=httpx2.MockTransport(reject)
+    )
     monkeypatch.setattr(type(adapter._structured), "invoke", fail)
     (call,) = choose(market, Writer(adapter, 1, True)).calls
     assert call["diagnostic"] == "request_construction"

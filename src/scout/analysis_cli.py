@@ -7,10 +7,8 @@ import json
 import logging
 import sqlite3
 import sys
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
 from uuid import uuid4
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -24,7 +22,7 @@ from scout.graph import IntakeState, build_graph
 from scout.intake import IntakeError, SearchPlan
 from scout.metrics import inspect_metrics
 from scout.postings import Origin, StoredPosting
-from scout.runner import IntakeRunner, gemini_credentials, replay_brief
+from scout.runner import IntakeRunner, gemini_credentials, read_checkpoint, replay_brief
 
 
 def register_analysis_commands(
@@ -73,18 +71,6 @@ def replay_provenance(saved: IntakeState) -> IntakeState:
     if "history" in saved:
         metadata["history"] = saved["history"]
     return metadata
-
-
-def read_checkpoint(path: Path, thread_id: str) -> IntakeState:
-    uri = path.resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as connection:
-        saver = SqliteSaver(connection)
-        # Avoid the saver's schema setup and journal-mode writes.
-        saver.is_setup = True
-        saved = saver.get_tuple(IntakeRunner.config(thread_id))
-        if not saved:
-            raise IntakeError("Unknown thread ID")
-        return cast(IntakeState, saved.checkpoint["channel_values"])
 
 
 def _synthetic(count: int) -> tuple[SearchPlan, dict[str, dict[str, object]]]:

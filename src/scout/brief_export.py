@@ -203,8 +203,11 @@ def render_markdown(brief: MarketBrief) -> str:
     stop = _STOP.get(notes.termination or "")
     coverage = f"- Search coverage was {notes.coverage}"
     lines.append(coverage + (f" ({stop})." if stop else "."))
+    if notes.original_request:
+        lines.append(f"- Original request · {markdown_text(notes.original_request)}")
     if counts.unique:
-        reviewed = quantity(counts.unique, "unique ad")
+        reviewed = quantity(counts.analysed, "ad")
+        unique = quantity(counts.unique, "unique ad")
         other = ", ".join(
             f"{count:,} {label}"
             for count, label in (
@@ -215,12 +218,21 @@ def render_markdown(brief: MarketBrief) -> str:
             if count
         )
         lines.append(
-            f"- Reviewed {reviewed} against a target of {counts.target:,}."
-            + (f" Other ads reviewed: {other}." if other else "")
+            f"- Analysed {reviewed} from {unique} against a target of {counts.target:,}."
+            + (f" Other outcomes · {other}." if other else "")
         )
+    else:
+        lines.append(f"- Analysed 0 ads against a target of {counts.target:,}.")
     if notes.clarifications:
-        answers = " / ".join(markdown_text(item.answer) for item in notes.clarifications)
-        lines.append(f"- Scope confirmed by clarification · {answers}")
+        for item in notes.clarifications:
+            questions = " / ".join(map(markdown_text, item.questions))
+            lines.append(f"- Clarification · {questions} Answer · {markdown_text(item.answer)}")
+    elif notes.clarification_status == "none_needed":
+        lines.append("- No clarification was needed.")
+    else:
+        lines.append("- Historical clarification details are unavailable.")
+    for assumption in notes.assumptions:
+        lines.append(f"- Planning assumption · {markdown_text(assumption)}")
     if notes.queries:
         query = notes.queries[0]
         estimates = [page.provider_total for page in query.pages if page.provider_total is not None]
@@ -263,11 +275,16 @@ def render_markdown(brief: MarketBrief) -> str:
     return "\n".join(lines)
 
 
-def export_brief(brief: MarketBrief, root: Path, thread_id: str) -> Path:
-    target = root / str(UUID(thread_id))
+def brief_documents(brief: MarketBrief) -> tuple[str, str]:
+    """Return the same validated JSON and Markdown for disk and UI downloads."""
     data = brief.model_dump_json(indent=2) + "\n"
     verified = MarketBrief.model_validate_json(data)
-    markdown = render_markdown(verified)
+    return data, render_markdown(verified)
+
+
+def export_brief(brief: MarketBrief, root: Path, thread_id: str) -> Path:
+    target = root / str(UUID(thread_id))
+    data, markdown = brief_documents(brief)
     root.mkdir(parents=True, exist_ok=True)
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         raise IntakeError("Invalid export directory")

@@ -8,7 +8,7 @@ import logging
 import os
 import sqlite3
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,11 +49,14 @@ class IntakeRunner:
         saver: BaseCheckpointSaver[str],
         search: SearchDependencies | None = None,
         writer: Writer = OFFLINE_WRITER,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.graph = build_graph(model, saver, search, writer=writer)
         self._search_enabled = search is not None
         self._search_concurrency = search.analysis.limits.concurrency if search else 1
         self._lock = RLock()
+        self._clock = clock
 
     @staticmethod
     def config(thread_id: str) -> RunnableConfig:
@@ -76,7 +79,7 @@ class IntakeRunner:
         thread_id = str(uuid4())
         initial: IntakeState = {
             "request": request,
-            "as_of": datetime.now(UTC).isoformat(),
+            "as_of": self._clock().isoformat(),
             "status": "intake",
             "rounds": 0,
             "history": [],
@@ -134,6 +137,18 @@ class IntakeRunner:
     def brief(self, thread_id: str) -> MarketBrief:
         snapshot = self.inspect(thread_id)
         return completed_brief(cast(IntakeState, snapshot.values))
+
+
+def read_checkpoint(path: Path, thread_id: str) -> IntakeState:
+    """Read an existing checkpoint without setup or journal writes."""
+    uri = path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as connection:
+        saver = SqliteSaver(connection)
+        saver.is_setup = True
+        saved = saver.get_tuple(IntakeRunner.config(thread_id))
+        if not saved:
+            raise IntakeError("Unknown thread ID")
+        return cast(IntakeState, saved.checkpoint["channel_values"])
 
 
 def completed_brief(state: IntakeState) -> MarketBrief:

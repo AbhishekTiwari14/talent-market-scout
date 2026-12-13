@@ -1,6 +1,7 @@
 # Talent Market Scout
 
-A local job market research tool with checkpointed hiring intake and opt-in job searches.
+A local recruiter workspace for researching a hiring request and exporting an evidence-backed
+market brief. The Streamlit dashboard and CLI use the same checkpointed LangGraph workflow.
 
 ## Requirements
 
@@ -10,10 +11,61 @@ A local job market research tool with checkpointed hiring intake and opt-in job 
 
 ```powershell
 uv sync --locked
-uv run scout --help
+uv run streamlit run src/scout/app.py
 ```
 
-Copy `.env.example` to `.env` and fill in credentials locally for live probes. `.env` is ignored by Git. Never paste credentials into source, issues, or logs.
+### Demonstration mode
+
+The app listens on localhost and starts in **Synthetic demo** mode. It runs the full graph with
+fictional postings and deterministic provider substitutes. No credentials are required.
+Select an example to fill the request, then choose **Generate market brief**.
+
+- **Data Analyst, Bangalore** shows skill evidence and a supported annual pay band.
+- **Engineer, Texas** pauses for discipline and location. Enter
+  `Software engineering, statewide` or `Software engineering, Austin`, then choose
+  **Continue analysis** to resume the same graph thread. The salary example has an unclear
+  pay period.
+- **Senior Backend Engineer, Bengaluru, India, hybrid** illustrates sparse coverage without
+  verified pay.
+
+### Live mode
+
+Copy `.env.example` to `.env` and set `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` and
+`GOOGLE_API_KEY` locally. The app displays configuration status. Selecting **Live providers**
+and explicitly generating or continuing a brief allows provider calls.
+
+The default plan targets 30 relevant ads in an initial 30-day window. The app starts with one
+page per logical search, up to three logical searches and at most three Adzuna HTTP attempts
+total. Retries default to zero and each retry uses an attempt. Extraction is sequential with
+up to 24 extraction calls and up to two writer calls. Gemini intake and search-tool selection
+have separate graph limits. Use **Advanced search settings** to adjust the stage budgets within
+the shown ranges. Enter explicit scope, date, and target constraints in the hiring request.
+The CLI has its own defaults documented below.
+
+### Review and export
+
+If the request is ambiguous, Scout displays the graph's questions and takes one answer for the
+batch. After up to two rounds it either continues on the original thread or shows what still
+needs clarification. **New analysis** clears the active context and starts the next request on
+a fresh thread. Streamlit sessions keep their own checkpoints under `runs/ui/`. Keep those
+files private. A new browser session starts fresh.
+
+Use **Evidence explorer** to distinguish support, numerator and eligible membership, read
+confidence explanations, and inspect a few verified excerpts where the current checkpoint
+supplies them. IDs shown on screen are capped. The JSON download includes complete membership
+for the published findings. JSON and Markdown are produced from the same validated brief.
+Inspecting a brief or downloading either format does not use provider quota.
+
+Counts describe observed ads, and provider totals are estimates. Coverage can be capped or
+partial. Salary disclosure and annual comparability are separate measures. A thin sample
+can yield a Low-confidence outlook placeholder and no recommended pay band. The demand
+outlook does not measure candidate supply or time-to-hire.
+
+### CLI setup
+
+```powershell
+uv run scout --help
+```
 
 Check local configuration without making network requests:
 
