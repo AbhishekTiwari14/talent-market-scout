@@ -22,15 +22,17 @@ class RequestWindow:
         self._starts: deque[float] = deque()
         self._lock = Lock()
 
-    def reserve(self) -> None:
+    def reserve(self, allowed: Callable[[], bool] | None = None) -> bool:
         while True:
             with self._lock:
                 now = self._now()
                 while self._starts and now - self._starts[0] >= 60:
                     self._starts.popleft()
                 if len(self._starts) < self._limit:
+                    if allowed is not None and not allowed():
+                        return False
                     self._starts.append(now)
-                    return
+                    return True
                 delay = self._starts[0] + 60 - now
             self._wait(delay)
 

@@ -226,7 +226,11 @@ class AnalysisSession:
                 "The workflow could not produce a validated brief. Start a new analysis to retry.",
             )
             if state.get("analysis_summary", {}).get("failed") and not state.get("brief"):
-                self.message = "Posting analysis could not validate enough evidence for a brief."
+                warnings = state.get("analysis_summary", {}).get("coverage_warnings", [])
+                self.message = next(
+                    (warning for warning in warnings if warning.startswith("No fetched postings")),
+                    "Gemini could not assess enough postings to build a validated brief.",
+                )
 
     def evidence_quotes(self, fact: Insight) -> dict[str, str]:
         """Read only this session's completed checkpoint, with bounded text output."""

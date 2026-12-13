@@ -72,11 +72,18 @@ class AnalysisLimits:
 
 
 @dataclass(frozen=True)
+class ModelAttempt:
+    latency_ms: int
+    issue: str | None = None
+
+
+@dataclass(frozen=True)
 class ModelReply:
     payload: object
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    attempts: tuple[ModelAttempt, ...] = ()
 
 
 AnalysisModel = Callable[[str], ModelReply]
@@ -84,6 +91,10 @@ AnalysisModel = Callable[[str], ModelReply]
 
 class AnalysisModelError(RuntimeError):
     """An analysis call could not be completed."""
+
+    def __init__(self, message: str, attempts: tuple[ModelAttempt, ...] = ()) -> None:
+        super().__init__(message)
+        self.attempts = attempts
 
 
 @dataclass(frozen=True)
@@ -331,42 +342,57 @@ def analyse_batch(
     if deps and len(_prompt(scope, postings, repair=True).encode()) > deps.limits.input_bytes:
         failures = dict.fromkeys(pending, "input_budget")
     elif deps:
-        for attempt in range(2):
+        for attempt_number in range(2):
             start = perf_counter()
             try:
-                reply = deps.model(_prompt(scope, list(pending.values()), repair=bool(attempt)))
+                reply = deps.model(
+                    _prompt(scope, list(pending.values()), repair=bool(attempt_number))
+                )
             except AnalysisModelError as error:
                 reason = str(error)
-                if reason == "model_budget":
+                if reason == "model_budget" or reason.startswith("analysis_stopped_"):
                     failures = dict.fromkeys(pending, reason)
                     break
-                calls.append(
+                attempts = error.attempts or (
+                    ModelAttempt(round((perf_counter() - start) * 1000), reason),
+                )
+                calls.extend(
                     {
                         "rows": len(pending),
                         "validated": 0,
-                        "latency_ms": round((perf_counter() - start) * 1000),
+                        "latency_ms": attempt.latency_ms,
                         "input_tokens": None,
                         "output_tokens": None,
                         "total_tokens": None,
-                        "issues": [reason],
+                        "issues": [attempt.issue or reason],
                     }
+                    for attempt in attempts
                 )
                 failures = dict.fromkeys(pending, reason)
                 break
             elapsed = round((perf_counter() - start) * 1000)
             accepted, failures, issues = _validate_reply(reply.payload, pending, scope)
-            calls.append(
-                {
-                    "rows": len(pending),
-                    "validated": sum(not row.field_issues for row in accepted.values()),
-                    "partially_usable": sum(bool(row.field_issues) for row in accepted.values()),
-                    "latency_ms": elapsed,
-                    "input_tokens": reply.input_tokens,
-                    "output_tokens": reply.output_tokens,
-                    "total_tokens": reply.total_tokens,
-                    "issues": sorted(issues),
-                }
-            )
+            attempts = reply.attempts or (ModelAttempt(elapsed),)
+            for index, model_attempt in enumerate(attempts):
+                final = index == len(attempts) - 1
+                calls.append(
+                    {
+                        "rows": len(pending),
+                        "validated": (
+                            sum(not row.field_issues for row in accepted.values()) if final else 0
+                        ),
+                        "partially_usable": (
+                            sum(bool(row.field_issues) for row in accepted.values()) if final else 0
+                        ),
+                        "latency_ms": model_attempt.latency_ms,
+                        "input_tokens": reply.input_tokens if final else None,
+                        "output_tokens": reply.output_tokens if final else None,
+                        "total_tokens": reply.total_tokens if final else None,
+                        "issues": sorted(issues)
+                        if final
+                        else ([model_attempt.issue] if model_attempt.issue else []),
+                    }
+                )
             for posting_id, decision in accepted.items():
                 results[posting_id] = {
                     "status": "partial" if decision.field_issues else "validated",
@@ -389,7 +415,8 @@ def analyse_batch(
 
 
 ANALYSIS_ERROR = (
-    "No fetched postings could be assessed. Check analysis availability and retry analysis."
+    "No fetched postings could be assessed by Gemini. Check its access, quota, or availability "
+    "then retry analysis."
 )
 
 

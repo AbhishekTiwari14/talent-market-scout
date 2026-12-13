@@ -130,6 +130,27 @@ def test_complete_dashboard_evidence_download_parity_and_rerun(tmp_path, monkeyp
     assert session.details.attempts == 1 and not app.exception
 
 
+def test_partial_analysis_warning_is_visible_near_market_snapshot(monkeypatch):
+    app = new_app()
+    session = generate(app, demo.COMPENSATION)
+    assert session.brief is not None
+    from scout import app_results
+
+    original_documents = app_results.brief_documents
+    canonical_documents = original_documents(session.brief)
+    monkeypatch.setattr(app_results, "brief_documents", lambda _brief: canonical_documents)
+    counts = session.brief.run_notes.counts.model_copy(update={"failed": 1, "unique": 33})
+    notes = session.brief.run_notes.model_copy(update={"counts": counts})
+    session.brief = session.brief.model_copy(update={"run_notes": notes})
+    app.session_state["analysis"] = session
+    app.run()
+    assert not app.exception
+    assert any(
+        "Gemini could not assess 1 of 33 unique postings" in warning.value
+        for warning in app.warning
+    )
+
+
 def test_pause_resume_reset_and_sessions(monkeypatch):
     left, right = new_app(), new_app()
     a = generate(left, demo.CLARIFICATION)

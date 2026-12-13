@@ -162,7 +162,10 @@ Each new posting ID is sent to a LangGraph worker in a batch of up to 20. The JS
 prompt, including instructions, is capped at 24,000 UTF-8 bytes. Live analysis defaults
 to one concurrent batch and supports `--analysis-concurrency 2`. The search command's
 `--analysis-budget` caps Gemini extraction calls, including one targeted repair per
-batch, separately from tool selection and the Adzuna HTTP budget. Later duplicate
+batch and any bounded 503 repeat, separately from tool selection and the Adzuna HTTP
+budget. A 401, 403, or 429 immediately stops queued extraction; persistent 503 or
+excessive `Retry-After` stops it after the bounded retry decision. An already-sent batch
+may finish. Run details count each actual extraction send. Later duplicate
 postings retain provenance and provider pay observations. A change to their text or
 location is flagged while the original analysis source stays available for inspection.
 

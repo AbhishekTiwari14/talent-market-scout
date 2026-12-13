@@ -245,6 +245,12 @@ def show_brief(session: AnalysisSession, brief: MarketBrief) -> None:
             f"The sample contains {brief.run_notes.counts.relevant} verified relevant ads "
             f"against a target of {brief.run_notes.counts.target}. Counts describe observed ads."
         )
+    failed = brief.run_notes.counts.failed
+    if failed:
+        st.warning(
+            f"Gemini could not assess {failed} of {brief.run_notes.counts.unique} unique postings. "
+            "They are excluded from market counts. Search coverage describes retrieved postings."
+        )
 
     with st.container(key="summary"):
         st.subheader("Market snapshot", anchor=False)
