@@ -180,7 +180,7 @@ _LOCATION_CUE = re.compile(
 )
 _INCIDENTAL_LOCATION = re.compile(
     r"\b(?:headquarters|clients?|customers?|markets?|travel|team members|"
-    r"event|conference|commut\w*|interviews?|near)\b",
+    r"event|conference|commut\w*|interviews?|near|area served|service area)\b",
     re.I,
 )
 _REMOTE = re.compile(
@@ -212,6 +212,28 @@ _DIRECT_LOCATION = re.compile(
     r"location|experience|shift|job description)\s*:?)",
     re.I,
 )
+_LOCATION_FIELD = re.compile(r"\b(?:work[ -])?locations?\s*:\s*", re.I)
+_LOCATION_FIELD_END = re.compile(
+    r"[.!?;\r\n]|\s+(?:employment type|job type|work type|duration|"
+    r"job overview|job description|responsibilities|requirements|experience|"
+    r"shift|schedule|compensation|salary|benefits|start date|location)\s*:"
+    r"|\s+(?:what you(?:['’]ll| will) do|about us|about the (?:role|company)|"
+    r"your responsibilities|who you are)\b",
+    re.I,
+)
+_LOCATION_CHOICE = re.compile(r"\s+(?:or|and)\s+|\s*[/|]\s*", re.I)
+_NON_WORK_LOCATION = re.compile(
+    r"\b(?:offices?|headquarters|clients?|customers?|area served|service area|"
+    r"interviews?|travel|company|corporate|branches?)\s*(?:[’']s)?\s*$",
+    re.I,
+)
+_PLACE_LABEL = re.compile(r"[^\W\d_][\w .’'()-]*(?:,\s*[^\W\d_][\w .’'()-]*){0,2}")
+_LOCATION_QUALIFIER = re.compile(
+    r"\b(?:remote|hybrid|on[ -]?site|flexible|anywhere|optional|relocat\w*|"
+    r"negotiable|preferred|benefits|schedule)\b",
+    re.I,
+)
+_PLACE_WORK_MODE = re.compile(r"\s*\((?:hybrid|on[ -]?site)\)$", re.I)
 _PAY_NUMBER = re.compile(r"(?<![\w.])\d[\d,.]*(?:\s?(?:[kKmM]\b|lakhs?\b|crores?\b))?")
 _PAY_CONTEXT = re.compile(
     r"\b(?:salary|compensation|pay(?:ing)?|wage|CTC|LPA|remuneration)\b", re.I
@@ -479,6 +501,51 @@ def _target(text: str, scope: AnalysisScope) -> bool:
     return not requested or not explicit or bool(requested & explicit)
 
 
+def multi_location_evidence(
+    assessment: Assessment, description: str, scope: AnalysisScope
+) -> Evidence | None:
+    evidence = assessment.evidence
+    if (
+        assessment.verdict != "match"
+        or not evidence
+        or evidence.source not in {"description", "location"}
+    ):
+        return None
+    for label in _LOCATION_FIELD.finditer(description):
+        prefix = description[: label.start()]
+        if _NON_WORK_LOCATION.search(prefix):
+            continue
+        end = _LOCATION_FIELD_END.search(description, label.end())
+        field = description[label.end() : end.start() if end else len(description)].strip()
+        quote = description[label.start() : label.end() + len(field)]
+        if not _contexts(quote, evidence.quote, word_edges=True) or len(quote) > 160:
+            continue
+        if any(pattern.search(field) for pattern in (_INCIDENTAL_LOCATION, _INSTRUCTION, _NEGATED)):
+            continue
+        places = [_PLACE_WORK_MODE.sub("", part) for part in _LOCATION_CHOICE.split(field)]
+        distinct = {normalized(place.partition(",")[0]) for place in places}
+        regions = set()
+        for place in places:
+            codes = _region_codes(place.partition(",")[2], scope)
+            if len(codes) == 1:
+                regions.update(codes)
+        # Distinct known subdivisions can distinguish cities with the same name.
+        distinct_places = len(distinct) > 1 or len(regions) > 1
+        if (
+            distinct_places
+            and all(
+                _PLACE_LABEL.fullmatch(place)
+                and not _NON_WORK_LOCATION.search(place)
+                and not _LOCATION_QUALIFIER.search(place)
+                and (place[:1].isupper() or "," in place or _target(place, scope))
+                for place in places
+            )
+            and any(_target(place, scope) for place in places)
+        ):
+            return Evidence(source="description", quote=quote)
+    return None
+
+
 def _metadata_target(text: str, scope: AnalysisScope) -> bool:
     if _INSTRUCTION.search(text) or not _target(text, scope):
         return False
@@ -570,7 +637,8 @@ def _geography(
     direct = [
         (hit[0], hit["place"])
         for hit in _DIRECT_LOCATION.finditer(posting.description)
-        if any(
+        if not _NON_WORK_LOCATION.search(posting.description[: hit.start()])
+        and any(
             not _INSTRUCTION.search(clause) and not _NEGATED.search(clause)
             for clause in _contexts(posting.description, hit[0])
         )
@@ -596,7 +664,12 @@ def _geography(
             place for quote, place in direct if evidence.quote in quote or quote in evidence.quote
         ]
         contextual = any(
-            _LOCATION_CUE.search(clause) and not _INCIDENTAL_LOCATION.search(clause)
+            _LOCATION_CUE.search(clause)
+            and not _INCIDENTAL_LOCATION.search(clause)
+            and not any(
+                _NON_WORK_LOCATION.search(clause[: hit.start()])
+                for hit in _LOCATION_FIELD.finditer(clause)
+            )
             for clause in _contexts(getattr(posting, evidence.source), evidence.quote)
         )
         if not quoted and not contextual:

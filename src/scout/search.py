@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
@@ -21,7 +21,7 @@ from scout.adzuna import (
     SearchResult,
     search_tool,
 )
-from scout.analysis import AnalysisDependencies, AnalysisState, analysis_summary
+from scout.analysis import ANALYSIS_ERROR, AnalysisDependencies, AnalysisState, analysis_summary
 from scout.intake import SearchPlan
 from scout.postings import StoredPosting, add_page, normalized, safe_url
 
@@ -85,6 +85,8 @@ class PageOutcome(TypedDict):
     attempts: int
     latency_ms: int | None
     outcome: str
+    page_size: NotRequired[int]
+    rejected_rows: NotRequired[int]
 
 
 class SearchRound(TypedDict):
@@ -334,6 +336,7 @@ def attach_search(
             "attempts": 0,
             "latency_ms": None,
             "outcome": "success",
+            "page_size": deps.limits.page_size,
         }
         warnings = list(state["warnings"])
         rows: list[dict[str, object]] = []
@@ -347,8 +350,14 @@ def attach_search(
             result = response.artifact
             outcome["status"] = result.status
             outcome["latency_ms"] = result.latency_ms
-            outcome["raw"] = len(result.page.results)
+            outcome["raw"] = len(result.page.results) + result.rejected_rows
             outcome["provider_total"] = result.page.count
+            if result.rejected_rows:
+                outcome["rejected_rows"] = result.rejected_rows
+                warnings.append(
+                    f"Adzuna page {state['page_number']} rejected "
+                    f"{result.rejected_rows} invalid posting rows."
+                )
             rows = [
                 row.model_copy(update={"redirect_url": safe_url(row.redirect_url)}).model_dump(
                     mode="json"
@@ -480,6 +489,7 @@ def attach_search(
             "final_query": rounds[-1]["call"]["args"] if rounds else None,
             "rounds": rounds,
             "raw": raw,
+            "rejected_rows": sum(page.get("rejected_rows", 0) for page in pages),
             "duplicates": sum(page["duplicates"] for page in pages),
             **analysis,
             "target": plan.target,
@@ -490,6 +500,8 @@ def attach_search(
             "http_requests": state.get("http_requests", 0),
             "selection_calls": state.get("selection_calls", 0),
         }
+        if analysis["unique"] and not analysis["analysed"]:
+            summary["analysis_error"] = ANALYSIS_ERROR
         return {
             "summary": summary,
             "pending_call": None,

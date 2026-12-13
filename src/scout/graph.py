@@ -20,6 +20,7 @@ from scout.intake import (
     IntakeModel,
     Intent,
     make_plan,
+    reconcile_arrangement,
     resolve_geography,
 )
 from scout.metrics import compute_metrics
@@ -88,7 +89,7 @@ def interpret(model: IntakeModel, state: IntakeState) -> Intent:
             except ValidationError:
                 feedback = "\nKeep the constraints concise and within the schema bounds."
                 continue
-        return resolve_geography(intent, sources)
+        return resolve_geography(reconcile_arrangement(intent, sources[-1], previous), sources)
     raise IntakeError("Gemini returned invalid intake data after one repair attempt")
 
 

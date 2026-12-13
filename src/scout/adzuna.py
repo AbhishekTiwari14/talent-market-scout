@@ -87,6 +87,11 @@ class DisplayName(BaseModel):
     display_name: str | None = None
     area: list[str] = Field(default_factory=list)
 
+    @field_validator("area", mode="before")
+    @classmethod
+    def missing_area(cls, value: object) -> object:
+        return [] if value is None else value
+
 
 class Posting(BaseModel):
     model_config = ConfigDict(coerce_numbers_to_str=True)
@@ -102,6 +107,11 @@ class Posting(BaseModel):
     salary_is_predicted: bool | None = None
     salary_currency: str | None = None
     salary_period: str | None = None
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def missing_description(cls, value: object) -> object:
+        return "" if value is None else value
 
     @field_validator("created", mode="before")
     @classmethod
@@ -125,6 +135,18 @@ class Posting(BaseModel):
         return None
 
 
+class _PageEnvelope(BaseModel):
+    count: Annotated[int, Field(ge=0)]
+    results: list[object]
+
+    @field_validator("count", mode="before")
+    @classmethod
+    def numeric_count(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Provider count must be numeric")
+        return value
+
+
 class SearchPage(BaseModel):
     count: Annotated[int, Field(ge=0)]
     results: list[Posting]
@@ -136,6 +158,27 @@ class SearchResult:
     latency_ms: int
     page: SearchPage
     retries: tuple[str, ...] = ()
+    rejected_rows: int = 0
+
+
+def _decode_page(content: bytes) -> tuple[SearchPage, int]:
+    try:
+        envelope = _PageEnvelope.model_validate_json(content)
+    except ValidationError:
+        raise ProviderError(
+            "invalid_payload", "Adzuna HTTP 200 returned an invalid payload", 200
+        ) from None
+    accepted = []
+    for row in envelope.results:
+        try:
+            accepted.append(Posting.model_validate(row))
+        except ValidationError:
+            continue
+    if envelope.results and not accepted:
+        raise ProviderError(
+            "invalid_payload", "Adzuna HTTP 200 contained no valid posting rows", 200
+        )
+    return SearchPage(count=envelope.count, results=accepted), len(envelope.results) - len(accepted)
 
 
 def retry_delay(value: str | None, attempt: int, now: Callable[[], datetime]) -> float:
@@ -205,13 +248,8 @@ class Adzuna:
             else:
                 if response.status_code == 200:
                     latency = round((perf_counter() - started) * 1000)
-                    try:
-                        result = SearchPage.model_validate_json(response.content)
-                    except ValidationError:
-                        raise ProviderError(
-                            "invalid_payload", "Adzuna HTTP 200 returned an invalid payload", 200
-                        ) from None
-                    return SearchResult(200, latency, result, tuple(issues))
+                    result, rejected = _decode_page(response.content)
+                    return SearchResult(200, latency, result, tuple(issues), rejected)
                 status = response.status_code
                 reason = (
                     "authentication"

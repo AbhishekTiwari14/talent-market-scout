@@ -99,6 +99,87 @@ class SearchPlan(Scope):
         return self
 
 
+_ARRANGEMENT = r"(?P<mode>on[ -]?site|hybrid|remote)"
+_ARRANGEMENT_CLAUSE = re.compile(
+    rf"\s*(?:(?:correction|work arrangement|work mode)\s*:\s*|"
+    rf"(?:make it|switch to|change to|must be|keep)\s+)?(?:fully\s+)?{_ARRANGEMENT}"
+    rf"(?:[- ]only|\s+(?:work|jobs?|roles?|positions?|required|instead))*\s*[.!]?\s*",
+    re.I,
+)
+_ARRANGEMENT_CHOICE = re.compile(
+    rf"\b{_ARRANGEMENT}\s*(?:or|and|/)\s*(?:on[ -]?site|hybrid|remote)\b", re.I
+)
+_ARRANGEMENT_REPLACEMENT = re.compile(
+    rf"\b{_ARRANGEMENT}\s+(?:rather than|instead of|not)\s+(?:on[ -]?site|hybrid|remote)\b",
+    re.I,
+)
+_SEARCH_CONTROL = re.compile(
+    r"(?:(?:target|sample size)\s*:?\s*\d+(?:\s+(?:relevant\s+)?(?:postings|results|ads|jobs))?"
+    r"|(?:collect|find|analyse|analyze)\s+\d+\s+(?:relevant\s+)?(?:postings|results|ads|jobs)"
+    r"|(?:last|past|within the last|search window\s*:?\s*)\s*\d+\s+days"
+    r"|\d+[ -]day (?:search|window|lookback)"
+    r"|(?:report(?:ing)? currency\s*:?|report (?:pay|salary|compensation) in)\s*[A-Z]{3}"
+    r"|use [A-Z]{3} for reporting)",
+    re.I,
+)
+
+
+def _arrangement_mode(match: re.Match[str]) -> Literal["on-site", "hybrid", "remote"]:
+    mode = match["mode"].casefold()
+    return "remote" if mode == "remote" else "hybrid" if mode == "hybrid" else "on-site"
+
+
+def arrangement_constraint(value: str) -> Literal["on-site", "hybrid", "remote"] | None:
+    match = _ARRANGEMENT_CLAUSE.fullmatch(value)
+    return _arrangement_mode(match) if match else None
+
+
+def reconcile_arrangement(intent: Intent, latest: str, previous: Intent | None) -> Intent:
+    modes = {
+        mode
+        for clause in re.split(r"[,;\n]|[.!?](?=\s)", latest)
+        if (mode := arrangement_constraint(clause))
+    }
+    modes.update(_arrangement_mode(hit) for hit in _ARRANGEMENT_REPLACEMENT.finditer(latest))
+    topics = {"work arrangement", "arrangement", "work mode"}
+    constraints = {mode for c in intent.constraints if (mode := arrangement_constraint(c))}
+    if intent.work_arrangement:
+        constraints.add(intent.work_arrangement)
+    if previous and previous.work_arrangement:
+        constraints.add(previous.work_arrangement)
+    open_question = previous and any(q.topic.casefold() in topics for q in previous.questions)
+    if (
+        len(modes) > 1
+        or _ARRANGEMENT_CHOICE.search(latest)
+        or (not modes and (len(constraints) > 1 or open_question))
+    ):
+        questions = [q for q in intent.questions if q.topic.casefold() not in topics]
+        return intent.model_copy(
+            update={
+                "questions": [
+                    Question(topic="work arrangement", text="Which work arrangement is required?"),
+                    *questions[:2],
+                ]
+            }
+        )
+    if not modes:
+        return intent
+    mode = modes.pop()
+    return intent.model_copy(
+        update={
+            "work_arrangement": mode,
+            "constraints": [
+                c for c in intent.constraints if arrangement_constraint(c) in {None, mode}
+            ],
+            "questions": [q for q in intent.questions if q.topic.casefold() not in topics],
+        }
+    )
+
+
+def is_search_control(value: str) -> bool:
+    return bool(_SEARCH_CONTROL.fullmatch(value.strip().rstrip(".")))
+
+
 _GEOGRAPHIC_TOPICS = {"geography", "geographic scope", "scope", "location", "country"}
 _BROAD_CLAUSE = re.compile(
     r"(?:anywhere in|all of|across|throughout|(?:the )?(?:whole|entire)(?: state of)?|"

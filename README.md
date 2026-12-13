@@ -213,19 +213,25 @@ uv run --offline scout metrics <thread-id> --db runs/metrics-demo.sqlite
 The versioned JSON contains typed facts, an evidence index, posting-level source
 spans and exclusion reasons, and search page logs. Each fact resolves to its
 supporting and eligible posting IDs. Rates carry a separate numerator and its
-evidence key. Imports recalculate the findings from their evidence. Use the
-`evidence` command on the same checkpoint to inspect analysis decisions.
+evidence key. Imports recalculate the findings from their evidence. The
+`metrics` command recomputes older 5.0 checkpoints from their saved rows and
+query history in memory. Use the `evidence` command on the same checkpoint to
+inspect analysis decisions.
 
 - **Demand.** Count unique verified relevant ads for market metrics. Report
   unresolved, irrelevant and failed analyses separately. Provider totals stay per
-  query and page because results overlap. Market metrics describe observed ads,
+  query and page because results overlap. Coverage uses the executed queries,
+  contiguous successful pages and consistent provider totals. Search can reach
+  the posting target with results still outstanding. Rejected rows reduce
+  coverage and are counted in the page logs. Market metrics describe observed ads,
   which may cover multiple vacancies. Search caps, broadening and target shortfalls
   affect interpretation. Date coverage uses relevant ads. The recency denominator
   includes only valid dates at or before the frozen UTC reference time. The inclusive
   recency interval starts seven days earlier. Dates lacking a time zone use UTC.
 - **Geography and employers.** Use the validated work-location evidence. Classify
   each ad once as local, explicitly multi-location, eligible remote, unresolved or
-  mismatched. Preserve unknown eligibility when the snippet gives too little
+  mismatched. A verified city quote can resolve to a longer work-location clause
+  that lists distinct locations. Preserve unknown eligibility when the snippet gives too little
   detail. Count known employers after normalizing case, punctuation, whitespace
   and common legal suffixes. Keep unknown employers separate.
 - **Skills and titles.** Count each verified canonical skill once per relevant ad.
@@ -240,7 +246,8 @@ evidence key. Imports recalculate the findings from their evidence. Use the
   precedence over the market currency. Annual pay is unchanged, monthly pay is
   multiplied by 12 and weekly pay by 52. Explicit full-time hourly pay uses stated
   weekly hours or an identified assumption of 40 hours per week for 52 weeks.
-  Each posted range contributes one midpoint. P25, median and P75 use linear
+  Apply an unambiguous shared unit to both abbreviated bounds before computing
+  the range midpoint. Each posted range contributes one midpoint. P25, median and P75 use linear
   interpolation at `(n − 1) × p` over pooled annual values. Predictions, provider
   numbers without verified advertised evidence, unsafe schedules, unclear units,
   conflicting pay, and other currencies are excluded from the comparable views.
@@ -260,8 +267,9 @@ evidence key. Imports recalculate the findings from their evidence. Use the
   relevant ads and 80% date and employer coverage. Within those conditions,
   Hard to fill requires at least 50% recent ads and 10 employers. Favourable
   requires at most 15% recent ads and four employers. Thin or incomplete results
-  use the Low-confidence Competitive fallback. A complete outage returns a
-  retryable error. The feed leaves candidate supply and time-to-hire unmeasured.
+  use the Low-confidence Competitive fallback. A complete provider outage or
+  failure to assess every fetched posting returns a retryable error and suppresses
+  the outlook. The feed leaves candidate supply and time-to-hire unmeasured.
 
 Market data attribution [The Adzuna API](https://www.adzuna.co.uk/).
 

@@ -166,6 +166,7 @@ def observations(result: SearchResult, args: SearchArgs) -> dict[str, object]:
         "latency_ms": result.latency_ms,
         "provider_total": result.page.count,
         "retrieved": len(rows),
+        "rejected_rows": result.rejected_rows,
         "unique": len({row.id for row in rows}),
         "title_phrase_matches": sum(args.title.casefold() in row.title.casefold() for row in rows),
         "numeric_salary": sum(

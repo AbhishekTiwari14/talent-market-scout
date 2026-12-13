@@ -37,6 +37,7 @@ _AMOUNT = re.compile(
 )
 _GROUPING = re.compile(r"(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})")
 _RANGE = re.compile(r"\s*(?:-|–|—|to)\s*(?:[A-Z]{3}\s*|(?:US|CA|AU)\$\s*)?[$€£₹]?\s*", re.I)
+_SCALES = {"k": 1000, "m": 1000000, "lakh": 100000, "lpa": 100000, "crore": 10000000}
 _OPEN = re.compile(
     r"\b(?:up to|from|starting at|at least|minimum|maximum|or more)\b|\d\s*\+|[<>≤≥]",
     re.I,
@@ -163,13 +164,12 @@ class PayEvidence(Schema):
 def amounts(quote: str) -> tuple[tuple[Decimal, ...], str | None]:
     hits = list(_AMOUNT.finditer(quote))
     values: list[Decimal] = []
-    scales = {"k": 1000, "m": 1000000, "lakh": 100000, "lpa": 100000, "crore": 10000000}
-    for hit in hits:
+    scales = [_SCALES.get((hit["scale"] or "").casefold().removesuffix("s"), 1) for hit in hits]
+    for hit, scale in zip(hits, scales, strict=True):
         number = hit["number"]
         if not _GROUPING.fullmatch(number.split(".")[0]):
             return (), "invalid_number_grouping"
-        scale = (hit["scale"] or "").casefold().removesuffix("s")
-        value = Decimal(number.replace(",", "")) * scales.get(scale, 1)
+        value = Decimal(number.replace(",", "")) * scale
         prefix = quote[: hit.start()].rstrip()
         # A range separator belongs between two observations. A leading sign
         # or a second sign after the separator belongs to the amount.
@@ -191,8 +191,20 @@ def amounts(quote: str) -> tuple[tuple[Decimal, ...], str | None]:
         return parsed, "ambiguous_amounts"
     if min(parsed) <= 0:
         return parsed, "nonpositive_amount"
-    if len(parsed) == 2 and parsed[0] > parsed[1]:
-        return parsed, "reversed_range"
+    if len(parsed) == 2:
+        first, last = parsed
+        first_scale, last_scale = scales
+        if first_scale == 1 < last_scale and first < last_scale and "," not in hits[0]["number"]:
+            # A terminal unit can apply to both abbreviated bounds. A repeated
+            # currency marker or full-size magnitude makes that reading unsafe.
+            between = quote[hits[0].end() : hits[1].start()]
+            if not re.fullmatch(r"\s*(?:-|–|—|to)\s*", between, re.I) or last >= last_scale**2:
+                return parsed, "ambiguous_range_units"
+            parsed = first * last_scale, last
+        elif last_scale == 1 < first_scale and last < first_scale and "," not in hits[1]["number"]:
+            return parsed, "ambiguous_range_units"
+        if parsed[0] > parsed[1]:
+            return parsed, "reversed_range"
     return parsed, None
 
 

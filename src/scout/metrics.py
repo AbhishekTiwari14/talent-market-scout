@@ -13,8 +13,16 @@ from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple
 from pydantic import AwareDatetime, Field, model_validator
 
 from scout.adzuna import SearchArgs
+from scout.analysis import ANALYSIS_ERROR, compact, make_scope
 from scout.compensation import MARKET_CURRENCIES, PayEvidence, compensation, percentile
-from scout.evidence import Assessment, Decision, Skill
+from scout.evidence import (
+    AnalysisScope,
+    Assessment,
+    Decision,
+    PostingInput,
+    Skill,
+    multi_location_evidence,
+)
 from scout.intake import IntakeError, Schema, SearchPlan
 from scout.postings import Origin, StoredPosting, matches, normalized, safe_url
 
@@ -34,8 +42,6 @@ PAY = "Advertised comparable pay only. Coverage and currency affect the observed
 INFERRED = "Includes contextual currency inference from explicit work and pay scope."
 UNKNOWN = {"", "unknown", "confidential", "undisclosed", "n a", "na", "not disclosed"}
 _LEGAL = re.compile(r"\s+(?:incorporated|inc|corporation|corp|ltd|limited|llc|llp|pvt ltd)$")
-_MULTI = re.compile(r"\b(?:work locations|office locations|locations)\s*:", re.I)
-_CHOICE = re.compile(r"\s+(?:or|and)\s+|\s*/\s*|\s*\|\s*", re.I)
 _SENIORITY = re.compile(
     r"\b(?:senior|sr|junior|jr|lead|principal|staff|intern|entry level|director|manager)\b"
 )
@@ -99,11 +105,13 @@ class PageEvidence(Schema):
     raw: Count
     duplicates: Count
     outcome: str
+    page_size: Annotated[int, Field(ge=1, le=50)] | None = None
+    rejected_rows: Count = 0
 
     @model_validator(mode="after")
     def valid_counts(self) -> PageEvidence:
-        if self.duplicates > self.raw:
-            raise ValueError("Duplicates exceed fetched postings")
+        if self.duplicates + self.rejected_rows > self.raw:
+            raise ValueError("Duplicates and rejected rows exceed fetched postings")
         return self
 
 
@@ -133,13 +141,25 @@ class MarketEvidence(Schema):
         successful = [
             page for query in self.queries for page in query.pages if page.outcome == "success"
         ]
-        if successful and sum(page.raw - page.duplicates for page in successful) != len(
-            self.postings
-        ):
+        if successful and sum(
+            page.raw - page.duplicates - page.rejected_rows for page in successful
+        ) != len(self.postings):
             raise ValueError("Fetched rows less duplicates must match the unique posting pool")
         if self.search_outcome == "unavailable" and successful:
             raise ValueError("An unavailable search cannot have a successful page")
+        scope = make_scope(self.plan)
         for row in self.postings.values():
+            if row.geography == "multi_location":
+                assessment = row.geographic_evidence
+                if (
+                    not assessment
+                    or not assessment.evidence
+                    or multi_location_evidence(assessment, assessment.evidence.quote, scope)
+                    != assessment.evidence
+                ):
+                    raise ValueError(
+                        "Multi-location classification requires its work-location span"
+                    )
             if row.date_status == "malformed" and (
                 row.malformed_date is None
                 or _date(row.malformed_date, self.as_of)[1] != "malformed"
@@ -207,7 +227,7 @@ class Findings(Schema):
 
 
 class MarketMetrics(Schema):
-    schema_version: Literal["5.0"] = "5.0"
+    schema_version: Literal["5.1"] = "5.1"
     source: Literal["The Adzuna API"] = "The Adzuna API"
     source_url: Literal["https://www.adzuna.co.uk/"] = "https://www.adzuna.co.uk/"
     evidence: MarketEvidence
@@ -267,24 +287,43 @@ def _date(
     return timestamp, "future" if as_of and timestamp > as_of else "valid"
 
 
-def _geography(decision: Decision | None, plan: SearchPlan) -> GeographicClass:
+def _geography(
+    decision: Decision | None, scope: AnalysisScope, description: str
+) -> tuple[GeographicClass, Assessment | None]:
     if not decision or decision.geography.verdict == "unknown":
-        return "unresolved"
+        return "unresolved", decision.geography if decision else None
+    assessment = decision.geography
     if decision.geography.verdict == "mismatch":
-        return "mismatch"
-    evidence = decision.geography.evidence
+        return "mismatch", assessment
+    evidence = assessment.evidence
     if not evidence:
-        return "unresolved"
+        return "unresolved", assessment
     if decision.remote_eligible:
-        city = (plan.location or "").partition(",")[0]
-        if plan.geographic_scope in {None, "city"} and matches(city, evidence.quote):
-            return "local"
-        return "eligible_remote"
-    if evidence.source == "description" and (listing := _MULTI.search(evidence.quote)):
-        places = _CHOICE.split(evidence.quote[listing.end() :].strip())
-        if len(places) > 1 and all(place.strip() for place in places):
-            return "multi_location"
-    return "local" if plan.geographic_scope != "country" else "unresolved"
+        city = (scope.location or "").partition(",")[0]
+        if scope.geographic_scope == "city" and matches(city, evidence.quote):
+            return "local", assessment
+        return "eligible_remote", assessment
+    if spread := multi_location_evidence(assessment, description, scope):
+        return "multi_location", Assessment(verdict="match", evidence=spread)
+    return ("local" if scope.geographic_scope != "country" else "unresolved"), assessment
+
+
+def _check_spans(decision: Decision, source: PostingInput) -> None:
+    assessments = [
+        decision.role,
+        decision.geography,
+        decision.seniority,
+        decision.work_arrangement,
+        *decision.constraints,
+    ]
+    spans = [a.evidence for a in assessments if a.evidence]
+    spans.extend(skill.evidence for skill in decision.skills)
+    if any(
+        not span.quote.strip() or span.quote not in getattr(source, span.source) for span in spans
+    ):
+        raise ValueError("Analysis evidence span is absent from the stored posting")
+    if decision.salary and decision.salary.quote not in source.description:
+        raise ValueError("Salary evidence span is absent from the stored posting")
 
 
 def _title_matches(title: str, plan: SearchPlan, decision: Decision) -> bool:
@@ -306,6 +345,7 @@ def _reporting_currency(evidence: MarketEvidence) -> str | None:
 
 def _observations(state: IntakeState) -> MarketEvidence:
     plan = SearchPlan.model_validate(state["plan"])
+    scope = make_scope(plan)
     as_of = _date(state.get("as_of"), None)[0]
     postings = state.get("postings", {})
     rows = state.get("analysis_rows", {})
@@ -316,10 +356,12 @@ def _observations(state: IntakeState) -> MarketEvidence:
         item = StoredPosting.model_validate(stored)
         row = rows.get(key)
         decision = None
+        source = compact(key, stored)
         if row and row["status"] in {"validated", "partial"}:
             decision = Decision.model_validate(row["decision"])
             if decision.posting_id != key:
                 raise ValueError("Analysis decision references another posting")
+            _check_spans(decision, source)
         post = item.posting
         date, date_status = _date(post.created, as_of)
         title = " ".join(post.title.split())
@@ -328,6 +370,7 @@ def _observations(state: IntakeState) -> MarketEvidence:
         origins = [
             origin.model_copy(update={"url": safe_url(origin.url)}) for origin in item.origins
         ]
+        geography, geographic_evidence = _geography(decision, scope, source.description)
         evidence[key] = PostingEvidence(
             status=decision.relevance if decision else "failed",
             partial=bool(row and row["status"] == "partial"),
@@ -349,8 +392,8 @@ def _observations(state: IntakeState) -> MarketEvidence:
             malformed_date=post.created
             if date_status == "malformed" and isinstance(post.created, str)
             else None,
-            geography=_geography(decision, plan),
-            geographic_evidence=decision.geography if decision else None,
+            geography=geography,
+            geographic_evidence=geographic_evidence,
             skills=tuple(sorted(decision.skills, key=lambda skill: skill.name)) if decision else (),
             pay=compensation(item, decision, plan.currency or MARKET_CURRENCIES.get(plan.country)),
             origins=tuple(sorted(origins, key=lambda origin: origin.model_dump_json())),
@@ -367,10 +410,12 @@ def _observations(state: IntakeState) -> MarketEvidence:
                 pages=tuple(
                     PageEvidence(
                         page=page["page"],
-                        provider_total=page["provider_total"],
+                        provider_total=page.get("provider_total"),
                         raw=page["raw"],
                         duplicates=page["duplicates"],
                         outcome=page["outcome"],
+                        page_size=page.get("page_size"),
+                        rejected_rows=page.get("rejected_rows", 0),
                     )
                     for page in sorted(query["pages"], key=lambda page: page["page"])
                 ),
@@ -390,11 +435,17 @@ def compute_metrics(state: IntakeState) -> MarketMetrics:
 
 
 def inspect_metrics(state: IntakeState) -> MarketMetrics:
-    if "metrics" in state:
-        return MarketMetrics.model_validate(state["metrics"])
     if state.get("search_requested") or not ("summary" in state or "analysis_summary" in state):
         raise IntakeError("This thread has no completed search or standalone posting analysis")
-    return compute_metrics(state)
+    result = compute_metrics(state)
+    cached = state.get("metrics")
+    # Findings from v5.0 used different coverage, pay and geography rules.
+    # Rebuild from the retained posting decisions and source text in memory.
+    if cached is None or cached.get("schema_version") == "5.0":
+        return result
+    if MarketMetrics.model_validate(cached) != result:
+        raise ValueError("Cached metrics do not match the checkpoint evidence")
+    return result
 
 
 def _completeness(
@@ -402,22 +453,37 @@ def _completeness(
 ) -> Literal["complete", "capped", "partial", "unavailable", "unknown"]:
     if evidence.search_outcome == "unavailable":
         return "unavailable"
-    if evidence.search_outcome == "partial":
-        return "partial"
     if not evidence.queries:
         return "unknown"
-    unknown = False
-    capped = evidence.termination in {"target_reached", "round_limit"}
+    incomplete = False
+    capped = False
+    provider_ids: dict[int, set[tuple[str, str]]] = defaultdict(set)
+    for posting in evidence.postings.values():
+        for origin in posting.origins:
+            provider_ids[origin.round].add((origin.country, origin.provider_id))
     for query in evidence.queries:
-        pages = [page for page in query.pages if page.outcome == "success"]
+        pages = query.pages
+        if not pages or any(page.outcome != "success" or page.rejected_rows for page in pages):
+            return "partial"
         totals = {page.provider_total for page in pages}
-        if not pages or None in totals or len(totals) != 1:
-            unknown = True
-        elif sum(page.raw for page in pages) < (next(iter(totals)) or 0):
+        fetched = sum(page.raw for page in pages)
+        total = next(iter(totals)) if len(totals) == 1 else None
+        if (
+            total is None
+            or fetched > total
+            or [page.page for page in pages] != list(range(1, len(pages) + 1))
+            or any(page.page_size and page.raw > page.page_size for page in pages)
+            or any(page.page_size and page.raw != page.page_size for page in pages[:-1])
+            or (len(pages) > 1 and not pages[-1].raw and fetched == total)
+        ):
+            incomplete = True
+        elif fetched < total:
             capped = True
-        if [page.page for page in pages] != list(range(1, len(pages) + 1)):
-            unknown = True
-    return "capped" if capped else "unknown" if unknown else "complete"
+        elif len(provider_ids[query.number]) != total:
+            incomplete = True
+    if evidence.termination == "tool_validation_failed":
+        return "partial"
+    return "unknown" if incomplete else "capped" if capped else "complete"
 
 
 class _Facts:
@@ -536,8 +602,9 @@ def _outlook(
     employers: int,
     employer_ids: set[str],
     limitations: tuple[str, ...],
+    all_failed: bool,
 ) -> Outlook | None:
-    if completeness == "unavailable":
+    if completeness == "unavailable" or all_failed:
         return None
     support = ("relevant", "recency", "date_coverage", "employer_coverage", "distinct_employers")
     comparable = (
@@ -967,6 +1034,12 @@ def _derive(evidence: MarketEvidence) -> Findings:
     }
     relevant = statuses["relevant"]
     completeness = _completeness(evidence)
+    all_failed = bool(ids and ids == statuses["failed"])
+    retryable_error = None
+    if all_failed:
+        retryable_error = ANALYSIS_ERROR
+    elif completeness == "unavailable":
+        retryable_error = "No successful provider response. Retry the search."
     achieved = len(relevant) >= evidence.plan.target
     limits = [SAMPLE, *evidence.warnings]
     if completeness != "complete":
@@ -1034,10 +1107,7 @@ def _derive(evidence: MarketEvidence) -> Findings:
             len(ranked.employers),
             ranked.employer_postings,
             limitations,
+            all_failed,
         ),
-        retryable_error=(
-            "No successful provider response. Retry the search."
-            if completeness == "unavailable"
-            else None
-        ),
+        retryable_error=retryable_error,
     )

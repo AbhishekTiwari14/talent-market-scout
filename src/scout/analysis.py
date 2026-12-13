@@ -24,7 +24,7 @@ from scout.evidence import (
     decode_extraction,
     location_aliases,
 )
-from scout.intake import SearchPlan
+from scout.intake import SearchPlan, arrangement_constraint, is_search_control
 from scout.postings import StoredPosting
 
 if TYPE_CHECKING:
@@ -195,7 +195,15 @@ def make_scope(plan: SearchPlan) -> AnalysisScope:
         location_aliases=location_aliases(plan.location, scope),
         seniority=plan.seniority,
         work_arrangement=plan.work_arrangement,
-        constraints=[value for value in plan.constraints if value.casefold() not in represented],
+        constraints=[
+            value
+            for value in plan.constraints
+            if value.casefold() not in represented
+            and not is_search_control(value)
+            and not (
+                plan.work_arrangement and arrangement_constraint(value) == plan.work_arrangement
+            )
+        ],
     )
 
 
@@ -380,6 +388,11 @@ def analyse_batch(
     }
 
 
+ANALYSIS_ERROR = (
+    "No fetched postings could be assessed. Check analysis availability and retry analysis."
+)
+
+
 class AnalysisSummary(TypedDict):
     unique: int
     analysed: int
@@ -416,6 +429,8 @@ def analysis_summary(state: AnalysisState) -> AnalysisSummary:
         warnings.append("Descriptions can be truncated. Missing mentions leave evidence unknown.")
     if failed:
         warnings.append(f"{failed} posting rows lack usable extraction.")
+    if ids and not usable:
+        warnings.append(ANALYSIS_ERROR)
     if partial:
         warnings.append(f"{partial} usable rows have field validation issues.")
     if geo_unknown:

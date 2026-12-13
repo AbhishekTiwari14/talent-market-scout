@@ -217,14 +217,15 @@ def _inspect(args: argparse.Namespace) -> int:
     if args.command == "metrics":
         result = inspect_metrics(state)
         _show(result.model_dump(mode="json"))
-        return 2 if result.findings.search_completeness == "unavailable" else 0
+        return 2 if result.findings.retryable_error else 0
     if "analysis_summary" not in state:
         raise IntakeError("This thread has no posting analysis summary")
     if args.command == "analysis-summary":
-        _show(state["analysis_summary"])
+        summary = state["analysis_summary"]
+        _show(summary)
         if args.calls:
             _show(list(state.get("analysis_calls", {}).values()))
-        return 0
+        return 2 if summary["unique"] and not summary["analysed"] else 0
 
     postings = state.get("postings", {})
     rows = state.get("analysis_rows", {})

@@ -255,7 +255,11 @@ def run_command(args: argparse.Namespace) -> int:
             ):
                 if summary := state.get("summary"):
                     print(json.dumps(summary, ensure_ascii=True, indent=2))
-                    return 2 if summary["outcome"] == "unavailable" else 0
+                    return (
+                        2
+                        if summary["outcome"] == "unavailable" or summary.get("analysis_error")
+                        else 0
+                    )
                 print("No search summary is available.")
             elif plan := state.get("plan"):
                 print(json.dumps(plan, ensure_ascii=True, indent=2))
