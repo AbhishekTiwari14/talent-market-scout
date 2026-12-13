@@ -16,11 +16,12 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import ValidationError
 
 from scout.analysis import compact
-from scout.brief import MarketBrief, clean
+from scout.brief import Insight, MarketBrief, clean
 from scout.demo import EXAMPLES, demo_runner
 from scout.evidence import Decision
-from scout.graph import IntakeState, LiveWorkflow, QuestionBatch
+from scout.graph import AnswerRecord, IntakeState, LiveWorkflow, QuestionBatch
 from scout.intake import Clarification, IntakeError
+from scout.metrics import inspect_metrics
 from scout.runner import (
     IntakeRunner,
     completed_brief,
@@ -100,6 +101,7 @@ class AnalysisSession:
     thread_id: str | None = None
     pending: QuestionBatch | None = None
     clarification_round: int = 0
+    dialogue: tuple[AnswerRecord, ...] = ()
     brief: MarketBrief | None = None
     details: RunDetails | None = None
     message: str = ""
@@ -131,7 +133,7 @@ class AnalysisSession:
             and 1 <= policy["analysis_budget"] <= 24
             and 0 <= policy["writer_budget"] <= 2
         ):
-            self.message = "Check the provider limits in Advanced search settings."
+            self.message = "Check the provider limits in Settings."
             return
         self.mode, self.request, self.phase = mode, request, Phase.PROCESSING
         self._execute(policy)
@@ -201,6 +203,7 @@ class AnalysisSession:
             self.message = "The analysis could not continue. Start a new analysis to try again."
 
     def _accept(self, state: IntakeState) -> None:
+        self.dialogue = tuple(state.get("history", []))
         self.details = RunDetails.from_checkpoint(state)
         if pending := state.get("pending"):
             self.phase, self.pending = Phase.WAITING, pending
@@ -225,34 +228,53 @@ class AnalysisSession:
             if state.get("analysis_summary", {}).get("failed") and not state.get("brief"):
                 self.message = "Posting analysis could not validate enough evidence for a brief."
 
-    def evidence_quotes(self, ids: tuple[str, ...], *, skill: str | None) -> dict[str, str]:
+    def evidence_quotes(self, fact: Insight) -> dict[str, str]:
         """Read only this session's completed checkpoint, with bounded text output."""
-        if self.brief is None or self.thread_id is None:
+        if self.brief is None or self.thread_id is None or fact not in self.brief.insights:
             return {}
+        ids = self.brief.evidence_index[fact.numerator_key or fact.support_key]
         try:
             state = read_checkpoint(self.db, self.thread_id)
             if state.get("brief") != self.brief.model_dump_json():
                 return {}
+            postings = inspect_metrics(state).evidence.postings
             quotes: dict[str, str] = {}
             for posting_id in ids[:5]:
-                record = state.get("analysis_rows", {}).get(posting_id)
-                if not record or not record["decision"]:
-                    continue
-                decision = Decision.model_validate(record["decision"])
-                if decision.relevance != "relevant":
-                    continue
-                span = (
-                    next((item.evidence for item in decision.skills if item.name == skill), None)
-                    if skill is not None
-                    else decision.role.evidence
-                )
+                row = postings.get(posting_id)
                 stored = state.get("postings", {}).get(posting_id)
-                if (
-                    span
-                    and stored
-                    and span.quote in getattr(compact(posting_id, stored), span.source)
+                if not row or row.status != "relevant" or not stored:
+                    continue
+                span = None
+                value = ""
+                if fact.section == "skills":
+                    span = next(
+                        (
+                            item.evidence
+                            for item in row.skills
+                            if fact.id == "skill_evidence" or item.name == fact.label
+                        ),
+                        None,
+                    )
+                elif fact.section == "compensation" and row.pay.advertised:
+                    value = row.pay.advertised.quote
+                elif fact.id.startswith("relevant_geo_") and row.geographic_evidence:
+                    span = row.geographic_evidence.evidence
+                elif fact.id in ("recency", "date_coverage") and row.created:
+                    value = row.created.isoformat()
+                elif fact.metric == "employer" or fact.id in (
+                    "distinct_employers",
+                    "employer_coverage",
                 ):
-                    quotes[posting_id] = clean(span.quote)[:200]
+                    value = row.employer or ""
+                elif fact.id in ("relevant", "suggested_title"):
+                    value = row.title
+                    record = state.get("analysis_rows", {}).get(posting_id)
+                    if record and record["decision"]:
+                        span = Decision.model_validate(record["decision"]).role.evidence
+                if span and span.quote in getattr(compact(posting_id, stored), span.source):
+                    value = span.quote
+                if value:
+                    quotes[posting_id] = clean(value)[:200]
             return quotes
-        except (IntakeError, OSError, sqlite3.Error, ValidationError):
+        except (IntakeError, OSError, sqlite3.Error, ValueError):
             return {}

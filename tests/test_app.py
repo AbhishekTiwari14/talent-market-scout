@@ -33,10 +33,15 @@ def new_app():
     return app
 
 
+def choose(app, request):
+    prefix = f"example-{demo.EXAMPLES.index(request)}-"
+    next(item for item in app.button if (item.key or "").startswith(prefix)).click().run()
+    assert app.chat_input[0].value == request
+
+
 def generate(app, request):
-    button(app, request).click().run()
-    assert app.text_area[0].value == request
-    button(app, "Generate market brief").click().run()
+    choose(app, request)
+    app.chat_input[0].set_value(request).run()
     assert not app.exception
     return app.session_state["analysis"]
 
@@ -71,16 +76,15 @@ def test_landing_empty_examples_and_live_gate(monkeypatch):
     assert app.title[0].value == "Talent Market Scout"
     assert "GOOGLE_API_KEY" in " ".join(item.value for item in app.caption)
     assert "Synthetic" in app.info[0].value
-    button(app, "Generate market brief").click().run()
+    app.chat_input[0].set_value("  ").run()
     assert "Enter a hiring request" in app.warning[0].value
     for example in demo.EXAMPLES:
-        button(app, example).click().run()
-        assert app.text_area[0].value == example
+        choose(app, example)
     session = app.session_state["analysis"]
     assert session.phase == Phase.IDLE and session.thread_id is None and not session.db.exists()
     app.radio[0].set_value(LIVE).run()
-    button(app, demo.COMPENSATION).click().run()
-    button(app, "Generate live market brief").click().run()
+    choose(app, demo.COMPENSATION)
+    app.chat_input[0].set_value(demo.COMPENSATION).run()
     assert "Set the Adzuna and Gemini credentials" in app.warning[0].value
     assert session.phase == Phase.IDLE and not session.db.exists()
 
@@ -140,10 +144,9 @@ def test_pause_resume_reset_and_sessions(monkeypatch):
     assert not any(question in item.value for item in left.text)
     a.answer(b.pending["question_id"], "Software, Austin")
     assert a.pending["question_id"] == question and a.details.attempts == 0
-    button(left, "Continue analysis").click().run()
+    left.chat_input[0].set_value("   ").run()
     assert "Enter an answer" in left.warning[0].value
-    left.text_area[0].set_value("Software engineering, statewide")
-    button(left, "Continue analysis").click().run()
+    left.chat_input[0].set_value("Software engineering, statewide").run()
     assert a.phase == Phase.COMPLETED and a.thread_id == original_thread
     assert a.details.trace.count("await_answer") == 1
     assert a.brief.geographic_scope == "region"
@@ -167,7 +170,7 @@ def test_pause_resume_reset_and_sessions(monkeypatch):
     right.run()
     assert b.phase == Phase.WAITING and b.details.attempts == 0
     button(left, "New analysis").click().run()
-    assert left.text_area[0].value == ""
+    assert not left.chat_input[0].value
     fresh = generate(left, demo.SPARSE)
     assert fresh.db == a.db and fresh.thread_id != original_thread
     assert fresh.brief.run_notes.counts.relevant == 4
@@ -206,16 +209,15 @@ def test_live_policy_checkpoint_is_reused_with_injected_providers(monkeypatch):
     monkeypatch.setattr(app_session, "workflow_runner", run_with_demo)
     app = new_app()
     app.radio[0].set_value(LIVE).run()
-    button(app, demo.CLARIFICATION).click().run()
+    choose(app, demo.CLARIFICATION)
     next(item for item in app.number_input if item.label == "Adzuna HTTP attempt limit").set_value(
         2
     )
     next(item for item in app.number_input if item.label == "Writer call limit").set_value(0)
     assert not policies
-    button(app, "Generate live market brief").click().run()
+    app.chat_input[0].set_value(demo.CLARIFICATION).run()
     assert app.session_state["analysis"].phase == Phase.WAITING
-    app.text_area[0].set_value("Software, Austin")
-    button(app, "Continue analysis").click().run()
+    app.chat_input[0].set_value("Software, Austin").run()
     assert app.session_state["analysis"].phase == Phase.COMPLETED
     assert policies == [{**DEFAULT_POLICY, "http_budget": 2, "writer_budget": 0}] * 2
 
@@ -226,7 +228,7 @@ def test_live_session_rejects_an_out_of_range_attempt_limit(monkeypatch):
     session = AnalysisSession()
     session.begin(demo.COMPENSATION, LIVE, {**DEFAULT_POLICY, "http_budget": 4})
     assert session.phase == Phase.IDLE and not session.db.exists()
-    assert "Advanced search settings" in session.message
+    assert "Settings" in session.message
 
 
 @pytest.mark.parametrize("scenario", ["empty", "partial", "provider_down", "extraction_down"])
@@ -295,3 +297,49 @@ def test_markdown_historical_unknown_and_failed_analysis_counts(monkeypatch):
     assert f"Analysed {notes.counts.analysed} ads from {notes.counts.unique} unique ads" in body
     legacy = replay_brief(sample([]))[0]
     assert "Historical clarification details are unavailable" in brief_documents(legacy)[1]
+
+
+def test_history_is_private_and_reopens_without_execution(monkeypatch):
+    app = new_app()
+    session = generate(app, demo.COMPENSATION)
+    button(app, "New analysis").click().run()
+    assert [item.thread_id for item in app.session_state["recent"]] == [session.thread_id]
+    assert not new_app().session_state["recent"]
+    monkeypatch.setattr(app_session, "demo_runner", deny)
+    monkeypatch.setattr(app_session, "workflow_runner", deny)
+    app.button(key=f"open-{session.form_id}").click().run()
+    assert app.session_state["analysis"].thread_id == session.thread_id
+    assert app.metric[0].value == "32"
+    assert len(app.session_state["recent"]) == 1
+
+
+def test_chat_shows_previous_turn_and_current_question():
+    app = new_app()
+    session = generate(app, demo.CLARIFICATION)
+    app.chat_input[0].set_value("Software engineering").run()
+    assert session.phase == Phase.WAITING
+    assert session.dialogue[0]["answer"] == "Software engineering"
+    assert any(item.value == "Software engineering" for item in app.text)
+    assert any("Which engineering discipline" in item.value for item in app.text)
+    assert session.pending["questions"] == ["All of Texas or a particular city?"]
+    button(app, "Software engineering, Austin").click().run()
+    assert app.chat_input[0].value == "Software engineering, Austin"
+    assert session.phase == Phase.WAITING
+    app.chat_input[0].set_value("Austin").run()
+    assert session.phase == Phase.COMPLETED
+    assert [record["answer"] for record in session.dialogue] == ["Software engineering", "Austin"]
+
+
+def test_evidence_examples_reflect_the_selected_measure():
+    app = new_app()
+    session = generate(app, demo.COMPENSATION)
+    facts = {fact.id: fact for fact in session.brief.insights}
+    disclosure = facts["disclosure"]
+    unverified = disclosure.model_copy(update={"label": "Unverified label"})
+    assert session.evidence_quotes(unverified) == {}
+    disclosed_ids = session.brief.evidence_index[disclosure.numerator_key]
+    assert set(session.evidence_quotes(disclosure)) == set(disclosed_ids[:5])
+    app.selectbox[0].set_value("disclosure").run()
+    assert sum("INR " in item.value and "per year" in item.value for item in app.text) >= 5
+    app.selectbox[0].set_value("recency").run()
+    assert sum("2026-01-" in item.value and "+00:00" in item.value for item in app.text) == 5

@@ -1,168 +1,228 @@
-"""Local recruiter interface. Run with uv run streamlit run src/scout/app.py."""
+"""Conversation and report workspace. Launch with streamlit run src/scout/app.py."""
+
+from base64 import b64encode
+from pathlib import Path
 
 import streamlit as st
 
 from scout.app_results import show_brief, show_run_details
 from scout.app_session import DEFAULT_POLICY, DEMO, LIVE, AnalysisSession, Mode, Phase, live_ready
 from scout.brief import clean
+from scout.brief_export import markdown_text
 from scout.demo import EXAMPLES
 from scout.graph import LiveWorkflow
 
+UI = Path(__file__).with_name("ui")
+PROMPTS = (
+    ("Data Analyst", "Bangalore", "bar_chart"),
+    ("Engineer", "Texas", "code"),
+    ("Senior Backend Engineer", "Bengaluru · Hybrid", "layers"),
+)
 
-def _advanced(disabled: bool, key: str) -> LiveWorkflow:
-    with st.expander("Advanced search settings"):
+
+def _advanced(key: str, active: bool) -> LiveWorkflow:
+    with st.popover("Settings", icon=":material/tune:", key="settings"):
+        st.subheader("Search settings", anchor=False)
         st.caption(
-            "Live defaults target 30 relevant ads with an initial 30-day window. "
-            "Include a different target, date limit, or other constraint in the request."
-        )
-        first, second, third = st.columns(3)
-        http_budget = first.number_input(
-            "Adzuna HTTP attempt limit", 1, 3, 3, disabled=disabled, key=f"http-{key}"
-        )
-        pages = second.number_input(
-            "Pages per logical search", 1, 3, 1, disabled=disabled, key=f"pages-{key}"
-        )
-        retries = third.number_input(
-            "Retries per page", 0, 2, 0, disabled=disabled, key=f"retries-{key}"
-        )
-        analysis = first.number_input(
-            "Extraction call limit", 1, 24, 24, disabled=disabled, key=f"analysis-{key}"
-        )
-        writer = second.number_input(
-            "Writer call limit", 0, 2, 2, disabled=disabled, key=f"writer-{key}"
+            "Live searches aim for 30 matches in 30 days. You can specify a different "
+            "target or date range in your request."
         )
         st.caption(
-            "Up to three logical searches. Every HTTP retry uses one attempt. Extraction "
-            "runs sequentially. Gemini intake and search tool selection have their own "
-            "graph limits in addition to the extraction and writer limits above."
+            "Live providers configured locally."
+            if live_ready()
+            else "Live needs ADZUNA_APP_ID, ADZUNA_APP_KEY and GOOGLE_API_KEY in your local .env."
         )
-    return {
-        **DEFAULT_POLICY,
-        "http_budget": http_budget,
-        "pages_per_round": pages,
-        "retries": retries,
-        "analysis_budget": analysis,
-        "writer_budget": writer,
-    }
+        if not active:
+            st.caption("Switch to Live to change these limits.")
+        policy = DEFAULT_POLICY.copy()
+        policy["http_budget"] = st.number_input(
+            "Adzuna HTTP attempt limit", 1, 3, 3, disabled=not active, key=f"http-{key}"
+        )
+        policy["pages_per_round"] = st.number_input(
+            "Pages per logical search", 1, 3, 1, disabled=not active, key=f"pages-{key}"
+        )
+        policy["retries"] = st.number_input(
+            "Retries per page", 0, 2, 0, disabled=not active, key=f"retries-{key}"
+        )
+        policy["analysis_budget"] = st.number_input(
+            "Extraction call limit", 1, 24, 24, disabled=not active, key=f"analysis-{key}"
+        )
+        policy["writer_budget"] = st.number_input(
+            "Writer call limit", 0, 2, 2, disabled=not active, key=f"writer-{key}"
+        )
+        st.caption(
+            "Up to three searches. Retries count toward the HTTP limit. Gemini intake "
+            "and tool selection have separate limits."
+        )
+    return policy
 
 
-def _set_example(key: str, example: str) -> None:
-    st.session_state[key] = example
-
-
-def _landing(session: AnalysisSession) -> None:
-    st.markdown("Turn a hiring request into an evidence-backed brief on demand, skills and pay.")
-    mode: Mode = st.radio(
-        "Data mode",
-        (DEMO, LIVE),
-        index=1 if session.mode == LIVE else 0,
-        horizontal=True,
-        key=f"mode-{session.form_id}",
-    )
-    configured = live_ready()
-    if mode == DEMO:
-        st.info("Synthetic demonstration · Sample postings are fictional. No providers are called.")
-    else:
-        st.info("Live research · Starting or continuing an analysis can use provider quota.")
-    st.caption(
-        "Live providers configured locally."
-        if configured
-        else "Live access needs ADZUNA_APP_ID, ADZUNA_APP_KEY and GOOGLE_API_KEY "
-        "in your local .env."
-    )
-    request_key = f"request-{session.form_id}"
-    st.markdown("**Example hiring requests**")
-    with st.container(horizontal=True):
-        for i, example in enumerate(EXAMPLES):
-            st.button(
-                example,
-                key=f"example-{i}-{session.form_id}",
-                on_click=_set_example,
-                args=(request_key, example),
+def _header(session: AnalysisSession) -> LiveWorkflow:
+    recent: list[AnalysisSession] = st.session_state.setdefault("recent", [])
+    if session.brief and all(item.thread_id != session.thread_id for item in recent):
+        recent.insert(0, session)
+        del recent[5:]
+    policy = DEFAULT_POLICY.copy()
+    with st.container(key="topbar", horizontal=True, vertical_alignment="center", gap="small"):
+        st.title("Talent Market Scout", anchor=False)
+        if session.phase == Phase.IDLE or session.brief:
+            with st.popover("History", icon=":material/history:", key=f"history-{session.form_id}"):
+                st.subheader("Recent briefs", anchor=False)
+                st.caption("Up to five finished briefs from this tab. Refreshing clears this list.")
+                if not recent:
+                    st.write("Your first brief will appear here.")
+                for item in recent:
+                    assert item.brief is not None
+                    market = item.brief
+                    label = f"{market.role} · {market.location or market.country}"
+                    if st.button(markdown_text(label), key=f"open-{item.form_id}", width="stretch"):
+                        st.session_state.analysis = item
+                        st.rerun()
+                    st.caption(f"{item.mode} · {market.run_notes.counts.relevant} matching ads")
+        if session.phase == Phase.IDLE:
+            policy = _advanced(
+                session.form_id,
+                st.session_state.get(f"mode-{session.form_id}", session.mode) == LIVE,
             )
-    if mode == DEMO:
-        st.caption(
-            "Data Analyst includes pay, Engineer requires clarification, and Senior Backend "
-            "Engineer demonstrates sparse coverage."
-        )
-    with st.form(f"start-{session.form_id}", border=False, enter_to_submit=False):
-        request = st.text_area(
-            "Hiring request",
-            placeholder="Enter a role, location and any hiring constraints",
-            max_chars=4000,
-            key=request_key,
-        )
-        label = "Generate live market brief" if mode == LIVE else "Generate market brief"
-        submitted = st.form_submit_button(label, type="primary")
-    policy = _advanced(mode == DEMO, session.form_id)
-    if submitted:
-        with st.spinner("Processing your hiring request…", show_time=True):
-            session.begin(request, mode, policy)
-        if session.phase != Phase.IDLE:
+        elif st.button("New analysis", icon=":material/add:"):
+            st.session_state.analysis = session.fresh()
             st.rerun()
+    return policy
+
+
+def _clear_warning() -> None:
+    st.session_state.analysis.message = ""
+
+
+def _fill(key: str, value: str) -> None:
+    _clear_warning()
+    st.session_state[key] = value
+
+
+def _landing(session: AnalysisSession, policy: LiveWorkflow) -> None:
+    progress = st.empty()
+    with st.container(key="welcome"):
+        st.html('<div class="scout-orbit" aria-hidden="true"></div>')
+        st.header("Who are you hiring for?", anchor=False)
+        st.markdown("Explore hiring demand, salary ranges and skills for your next hire.")
+    request_key = f"request-{session.form_id}"
+    with st.container(key="composer"):
+        request = st.chat_input("Describe the role and location…", key=request_key, max_chars=4000)
+        mode: Mode = st.radio(
+            "Data mode",
+            (DEMO, LIVE),
+            index=1 if session.mode == LIVE else 0,
+            horizontal=True,
+            key=f"mode-{session.form_id}",
+            on_change=_clear_warning,
+            label_visibility="collapsed",
+            format_func=lambda x: "Demo" if x == DEMO else "Live",
+        )
     if session.message:
         st.warning(session.message)
+    if mode == LIVE:
+        if live_ready():
+            st.warning(f"Send to use Gemini and up to {policy['http_budget']} Adzuna calls.")
+        else:
+            st.warning("Live providers aren’t configured. See Settings or switch to Demo.")
+    with st.container(key="suggestions", gap="small"):
+        st.caption("Try an example" if mode == LIVE else "Choose a demo to get started")
+        with st.container(key="cards", horizontal=True):
+            for i, (title, location, icon) in enumerate(PROMPTS):
+                st.button(
+                    f"**{title}**  \n{location}",
+                    icon=f":material/{icon}:",
+                    key=f"example-{i}-{session.form_id}",
+                    on_click=_fill,
+                    args=(request_key, EXAMPLES[i]),
+                    width="stretch",
+                )
+    if mode == DEMO:
+        with st.container(key="hint"):
+            st.info("Synthetic demo · No API keys or live requests")
+    if request is not None:
+        with progress.container(), st.spinner("Researching your hiring request…", show_time=True):
+            session.begin(request, mode, policy)
+        st.rerun()
+
+
+def _message(text: str, turn: int) -> None:
+    with st.container(key="bubble-" + str(turn)):
+        st.text(clean(text))
+
+
+def _thread(session: AnalysisSession) -> None:
+    if session.request:
+        _message(session.request, 0)
+    for turn, record in enumerate(session.dialogue, 1):
+        with st.container(key=f"previous-{turn}"):
+            st.markdown("**Scout**")
+            for question in record["questions"]:
+                st.text(clean(question))
+        _message(record["answer"], turn)
 
 
 def _clarify(session: AnalysisSession) -> None:
     assert session.pending is not None
-    st.header("Clarify the hiring scope")
-    st.caption("Original request")
-    st.text(clean(session.request))
-    for question in session.pending["questions"]:
-        st.text(clean(question))
-    if session.mode == DEMO:
-        st.caption("Try “software engineering, statewide” or “software engineering, Austin”.")
     question_id = session.pending["question_id"]
-    key = f"{session.form_id}-{session.clarification_round}"
-    with st.form(f"clarify-{key}", border=False, enter_to_submit=False):
-        answer = st.text_area("Answer the questions together", max_chars=2000, key=f"answer-{key}")
-        submitted = st.form_submit_button("Continue analysis", type="primary")
-    if submitted:
-        with st.spinner("Continuing the analysis…", show_time=True):
-            session.answer(question_id, answer)
-        if session.phase != Phase.WAITING or (
-            session.pending is not None and session.pending["question_id"] != question_id
-        ):
-            st.rerun()
+    key = f"answer-{session.form_id}-{session.clarification_round}"
+    with st.container(key="ask"):
+        st.subheader("Let’s narrow the search", anchor=False)
+        for question in session.pending["questions"]:
+            st.text(clean(question))
+    if session.mode == DEMO:
+        with st.container(key="replies", horizontal=True):
+            for city in ("Austin", "statewide"):
+                value = f"Software engineering, {city}"
+                st.button(value, key=f"{key}-{city}", on_click=_fill, args=(key, value))
+    with st.container(key="reply"):
+        answer = st.chat_input("Reply to Scout…", key=key, max_chars=2000)
     if session.message:
         st.warning(session.message)
+    if answer is not None:
+        with st.spinner("Continuing the analysis…", show_time=True):
+            session.answer(question_id, answer)
+        st.rerun()
 
 
 def main() -> None:
     st.set_page_config(page_title="Talent Market Scout", layout="wide")
+    style = (UI / "scout.css").read_text(encoding="utf8")
+    for asset in ("compass", "orbit", "waves"):
+        data = b64encode((UI / f"{asset}.svg").read_bytes()).decode("ascii")
+        style = style.replace(f"{asset}.svg", f"data:image/svg+xml;base64,{data}")
+    st.html(f"<style>{style}</style>")
     if "analysis" not in st.session_state:
-        st.session_state["analysis"] = AnalysisSession()
-    session: AnalysisSession = st.session_state["analysis"]
-    with st.container(
-        horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
-    ):
-        st.title("Talent Market Scout")
-        if session.phase not in (Phase.IDLE, Phase.PROCESSING) and st.button("New analysis"):
-            st.session_state["analysis"] = session.fresh()
-            st.rerun()
+        st.session_state.analysis = AnalysisSession()
+    session: AnalysisSession = st.session_state.analysis
+    policy = _header(session)
     if session.phase == Phase.IDLE:
-        _landing(session)
+        with st.container(key="home"):
+            _landing(session, policy)
         return
-    if session.mode == DEMO:
-        st.info("Synthetic demonstration · Fictional postings and employers")
-    else:
-        st.caption("Live market research")
-    if session.phase == Phase.WAITING:
-        _clarify(session)
-    elif session.brief:
-        show_brief(session, session.brief)
-    elif session.phase == Phase.PROCESSING:
-        st.info("Analysis is in progress.")
-    else:
-        st.header(
-            "More information needed" if session.phase == Phase.UNRESOLVED else "Brief unavailable"
-        )
-        st.text(clean(session.request))
-        st.text(clean(session.message))
-        if session.phase == Phase.UNRESOLVED and session.mode == DEMO:
-            st.caption("For this demo, restart with “Engineer, Texas” and clarify the scope.")
-    show_run_details(session)
+    with st.container(key="conversation"):
+        with st.container(key="mode"):
+            if session.mode == DEMO:
+                st.info("Synthetic demo · Fictional postings and employers")
+            else:
+                st.caption("Live market research")
+        _thread(session)
+        if session.phase == Phase.WAITING:
+            _clarify(session)
+        elif session.brief:
+            show_brief(session, session.brief)
+        elif session.phase == Phase.PROCESSING:
+            st.info("Analysis is in progress.")
+        else:
+            st.header(
+                "More information needed"
+                if session.phase == Phase.UNRESOLVED
+                else "Brief unavailable"
+            )
+            st.text(clean(session.message))
+            if session.phase == Phase.UNRESOLVED and session.mode == DEMO:
+                st.caption("Restart with Engineer, Texas and clarify the scope.")
+        show_run_details(session)
 
 
 if __name__ == "__main__":

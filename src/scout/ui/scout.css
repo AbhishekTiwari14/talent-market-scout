@@ -1,0 +1,213 @@
+/* Local art, native Streamlit controls. Keep copy and interactions in Python. */
+.stApp {
+  --ink: #202035;
+  --sub: #68697f;
+  --line: #e4e3ef;
+  --iris: #6844de;
+  --mark: url("compass.svg");
+  background: #f9f9fd;
+}
+.stApp:has(.st-key-home) {
+  background:
+    url("waves.svg") center bottom / 100% 65vh no-repeat,
+    radial-gradient(ellipse 52% 47% at 50% 42%, #eeeaff 0%, transparent 84%),
+    linear-gradient(175deg, #fff 5%, #f5f5ff 74%, #fafaff);
+}
+.stApp [data-testid="stHeader"] { background: transparent; height: 0; pointer-events: none }
+.stApp [data-testid="stToolbar"] { display:none }
+.stApp .stMainBlockContainer { max-width: none; padding: 0 }
+.stMainBlockContainer > .stVerticalBlock { gap: 0 }
+.stApp button { border-radius: 11px; font-weight: 500 }
+.stApp button:focus-visible, .stApp label:has(:focus-visible) { outline: 3px solid #9b87fd }
+.st-key-topbar {
+  min-height: 72px; padding: 0 3.2%; background: #ffffffdb;
+  border-bottom: 1px solid #eae9f5; flex-wrap: nowrap; gap: 6px;
+}
+.st-key-topbar > :first-child { flex: 1; min-width: 0 }
+.st-key-topbar h1, .st-key-ask h3, .st-key-heading h2 {
+  display: flex; align-items: center; gap: 10px; padding: 0; letter-spacing: -.035em;
+}
+.st-key-topbar h1 { font-size: 20px; font-weight: 640; white-space: nowrap }
+.st-key-topbar h1::before, .st-key-ask h3::before, .st-key-heading h2::before {
+  content: ""; flex: 0 0 33px; height: 33px; background: var(--mark) center / contain no-repeat;
+}
+.st-key-topbar button { color: #515368; background: transparent; border-color: transparent; padding: 6px 11px }
+.st-key-topbar button:hover { color: var(--iris); background: #f3efff }
+.st-key-topbar button p { font-size: 14px }
+.st-key-topbar [data-testid="stPopoverButton"] > div > div:last-child { display: none }
+.st-key-home, .st-key-conversation {
+  width: min(800px, 100% - 48px); margin: 0 auto;
+  padding: clamp(22px, (100svh - 630px) * .42, 200px) 0 40px; gap: 26px;
+}
+.st-key-welcome { text-align: center; gap: 8px; padding-bottom: 7px }
+.scout-orbit { height: 116px; background: center / contain no-repeat url("orbit.svg") }
+.stApp .st-key-welcome h2 {
+  display: block; width: 100%; color: var(--ink); font-size: clamp(32px,4.5vw,50px);
+  letter-spacing: -.05em; font-weight: 620; line-height: 1.12; padding: 0 0 7px; text-align: center; justify-content: center;
+}
+.st-key-welcome p { text-align: center; font-size: 18px; color: var(--sub); letter-spacing: -.015em }
+
+/* Leave space below the textarea for the mode picker and send arrow. */
+.st-key-composer, .st-key-reply {
+  background: white; border: 1px solid #d9d4ee; border-radius: 25px;
+  box-shadow: 0 10px 34px #422ca410, 0 3px 6px #44368608;
+  transition: box-shadow .2s, border-color .2s; gap: 0; position: relative; overflow: hidden;
+}
+.st-key-composer:focus-within, .st-key-reply:focus-within {
+  border-color: #a08bf2; box-shadow: 0 0 0 3px #8462fa13, 0 12px 38px #45399716;
+}
+.stApp .stChatInput, .stApp .stChatInput > div {
+  border: none !important; background: transparent !important; box-shadow: none !important; padding: 0;
+}
+.stChatInput > div { position: relative; width: 100%; padding: 0 }
+.stChatInput > div > div:first-child { padding: 22px 22px 70px; position: relative }
+.stApp .stChatInput textarea {
+  font: inherit; font-size: 18px; line-height: 1.48; padding: 0; color: var(--ink);
+  background: transparent;
+}
+.stChatInput textarea::placeholder { color: #73748b; opacity: 1 }
+.stApp button[data-testid="stChatInputSubmitButton"] {
+  position: absolute; bottom: 14px; right: 15px; background: var(--iris);
+  border-radius: 50%; color: white; height: 42px; width: 42px;
+}
+.stApp button[data-testid="stChatInputSubmitButton"]:hover { background: #522dc3 }
+.stApp button[data-testid="stChatInputSubmitButton"]:disabled { background: #8462ef; opacity: .82 }
+.st-key-composer > :has(> .stRadio) {
+  position: absolute; left: 17px; bottom: 16px; width: fit-content;
+}
+.st-key-composer [role="radiogroup"] {
+  gap: 0; padding: 3px; background: #f3f3f9; border-radius: 30px; width: fit-content;
+}
+.st-key-composer label { min-height: 0; margin: 0; padding: 5px 14px; border-radius: 28px; color: #676982 }
+.st-key-composer label > div > div:first-child { display: none }
+.st-key-composer label p { font-size: 14px; font-weight: 550 }
+.st-key-composer label:has(:checked) { background: white; color: #633cd5; box-shadow: 0 1px 4px #36295f22 }
+.st-key-composer label p::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 7px 2px 0;
+  background: #abaaC0; border-radius: 8px;
+}
+.st-key-composer label:has(:checked) p::before { background: #794ff1 }
+.st-key-composer [role="radiogroup"] > :last-child label:has(:checked) p::before { background: #00a479 }
+.st-key-composer label:hover { color: var(--iris); cursor: pointer }
+
+.st-key-suggestions [data-testid="stCaptionContainer"] { opacity: 1 }
+.st-key-suggestions [data-testid="stCaptionContainer"] p { color: #63647a; font-weight: 500; margin: 2px 3px 6px }
+.st-key-cards { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 14px }
+.st-key-cards button {
+  position: relative; background: #ffffffd9; border: 1px solid var(--line);
+  border-radius: 17px; text-align: left; padding: 16px 18px; justify-content: flex-start;
+  box-shadow: 0 2px 4px #534d8a05; transition: border-color .15s, box-shadow .15s;
+}
+.st-key-cards button:hover { background: white; border-color: #b4a1fd; box-shadow: 0 5px 18px #4934860d }
+.st-key-cards button::after { content: "↗"; position: absolute; right: 17px; top: 13px; color: #9293aa; font-size: 19px }
+.st-key-cards button:hover::after { color: var(--iris) }
+.st-key-cards button > div { width: 100%; justify-content: flex-start }
+.st-key-cards button > div > span > span { min-width: 36px; min-height: 36px }
+.st-key-cards button > div > span { flex-direction: column; align-items: flex-start; gap: 10px }
+.st-key-cards button [data-testid="stIconMaterial"] {
+  background: #eee8ff; color: #6940cf; border-radius: 10px; font-size: 22px !important; padding: 0;
+  min-width: 36px; min-height: 36px; display: grid; place-items: center;
+}
+.st-key-cards > :nth-child(2) button [data-testid="stIconMaterial"] { background: #dff6f3; color: #087e78 }
+.st-key-cards > :nth-child(3) button [data-testid="stIconMaterial"] { background: #ffede1; color: #c65a28 }
+.st-key-cards button p { text-align: left; line-height: 1.55; color: var(--sub); font-size: 14px }
+.st-key-cards button strong { color: var(--ink); font-size: 16px; font-weight: 610; letter-spacing: -.02em }
+:is(.st-key-hint,.st-key-mode) [data-testid="stAlertContainer"] { background: transparent; justify-content:center; text-align: center; padding: 0 }
+:is(.st-key-hint,.st-key-mode) p { color: var(--sub); font-size: 13px }
+.st-key-conversation { width: min(945px, 100% - 48px); padding: 32px 0 70px; gap: 20px }
+.st-key-conversation:has(.st-key-ask) { max-width: 800px; padding-top: clamp(35px,10vh,150px) }
+.st-key-conversation [data-testid="stText"] { font-family: inherit; font-size: 16px; line-height: 1.55 }
+.st-key-conversation [class*="st-key-bubble-"] {
+  align-self: flex-end; margin-left: auto; border-radius: 22px 22px 5px;
+  width: fit-content; max-width: 85%; padding: 12px 19px; background: #ebe6ff;
+}
+.st-key-ask, [class*="st-key-previous-"] { gap: 7px; padding: 15px 0 0 }
+.st-key-ask h3 { padding-bottom: 5px; font-size: 22px }
+.st-key-replies button { color: #5e3ec1; border-color: #d9cffb; border-radius: 20px; padding: 7px 15px }
+.st-key-replies p { font-size: 14px }
+.st-key-reply .stChatInput > div > div:first-child { padding: 21px 68px 21px 22px }
+.st-key-conversation details { background: #fff; border-radius: 14px }
+
+@media(max-width:760px) {
+  .stApp .st-key-topbar { min-height: 60px; padding: 0 4%; gap: 1px }
+  .st-key-topbar h1 { font-size: 17px; gap: 6px }
+  .st-key-topbar h1::before { flex-basis: 27px }
+  .st-key-topbar button { padding: 6px }
+  .st-key-topbar [data-testid="stPopoverButton"] p {
+    position: absolute; clip-path: inset(50%); width: 1px; height: 1px;
+    overflow: hidden; white-space: nowrap;
+  }
+  .st-key-home, .st-key-conversation { width: calc(100% - 32px); gap: 18px }
+  .st-key-home { padding-top: clamp(10px, (100svh - 675px) * .3, 80px) }
+  .scout-orbit { height: 83px }
+  .st-key-welcome p { font-size: 16px; max-width: 350px; margin: auto }
+  .st-key-cards { grid-template-columns: 1fr; gap: 8px }
+  .st-key-cards button { padding: 10px 14px; border-radius: 14px }
+  .st-key-cards button > div > span { flex-direction: row; align-items: center; gap: 12px }
+  .st-key-cards button::after { top: calc(50% - 14px) }
+  .st-key-cards button strong { font-size: 15px }
+  .st-key-cards button p { line-height: 1.4 }
+  .st-key-composer, .st-key-reply { border-radius: 20px }
+  .stApp .stChatInput textarea { font-size: 16px }
+  .st-key-hint p { max-width: 290px; margin: auto }
+}
+
+.st-key-conversation [class*="st-key-previous-"] { padding: 0 0 0 15px; border-left: 3px solid #d8cdfc; gap: 2px }
+.st-key-conversation [class*="st-key-previous-"] strong { color: var(--iris) }
+.st-key-conversation h3 { font-size: 21px; font-weight: 630; letter-spacing: -.035em; padding: 0 }
+.st-key-conversation [data-testid="stCaptionContainer"] { opacity: 1 }
+.st-key-conversation [data-testid="stCaptionContainer"] p { font-size: 14px; line-height: 1.45; color: var(--sub) }
+.st-key-report-head { padding: 8px 0 2px }
+.st-key-report-head > :first-child { flex: 1; min-width: 0 }
+.st-key-heading h2 { font-size: 33px; padding: 0 0 8px }
+.st-key-heading .stText { margin-bottom: 4px }
+.st-key-download button { background: var(--iris); color: white; border: 0; padding: 9px 14px }
+.st-key-download button:hover { background: #5233bd; color: white }
+.st-key-stats .stHorizontalBlock { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px }
+.st-key-stats .stColumn { width: 100%; min-width: 0; background: white; border: 1px solid var(--line); padding: 17px 19px; border-radius: 18px }
+.st-key-stats .stColumn > div { gap: 3px }
+.st-key-stats [data-testid="stMetricLabel"] p { color: #58586e; font-size: 15px; font-weight: 500 }
+.st-key-stats [data-testid="stMetricValue"] p { font-size: 36px; font-weight: 600; letter-spacing: -.04em }
+.st-key-stats .stColumn:first-child { background: #f0ecff; border-color: #e1d8ff }
+.st-key-stats .stColumn:first-child [data-testid="stMetricValue"] { color: #633fc8 }
+.st-key-conversation :is(.st-key-guidance,.st-key-insights,.st-key-proof,.st-key-summary) {
+  border: 1px solid var(--line); background: white; border-radius: 19px;
+  padding: 23px 26px; gap: 10px;
+}
+.st-key-summary p { line-height: 1.6 }
+/* Recommendations and their evidence stay together at every breakpoint. */
+.st-key-decisions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px 32px }
+.st-key-decisions .stVerticalBlock { gap: 4px; border-top: 1px solid var(--line); padding-top: 14px }
+.st-key-decisions .stMarkdown [data-testid="stMarkdownContainer"] p {
+  color: var(--iris); font-size: 15px; font-weight: 540;
+}
+.st-key-decisions .stText { font-weight: 600; font-size: 18px }
+.st-key-heading h2, .st-key-conversation h3 { margin-bottom: 8px }
+.st-key-conversation .stHeading { padding-bottom: 3px }
+.st-key-conversation .stText { overflow-wrap: anywhere }
+@media(max-width:760px) {
+  .st-key-decisions { grid-template-columns: minmax(0,1fr) }
+  .stApp .st-key-welcome h2 { font-size: clamp(26px, 7.7vw, 38px) }
+}
+@media(max-width:360px) {
+  .st-key-topbar h1 { font-size: 15px }
+  .st-key-topbar .stButton p {
+    position: absolute; clip-path: inset(50%); width: 1px; height: 1px;
+    overflow: hidden; white-space: nowrap;
+  }
+  .st-key-cards button::after { display: none }
+  .st-key-cards button strong { font-size: 14px }
+}
+.st-key-insights [role="tab"] p { font-weight: 550; font-size: 15px }
+@media(max-width:760px) {
+  .st-key-topbar .stButton p { font-size: 13px }
+  .st-key-report-head { flex-direction: column; align-items: flex-start; gap: 12px }
+  .st-key-report-head > :first-child { flex: auto; width: 100% }
+  .st-key-heading h2 { font-size: 26px }
+  .st-key-stats .stHorizontalBlock { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px }
+  .st-key-stats .stColumn { padding: 13px }
+  .st-key-stats [data-testid="stMetricLabel"] p { font-size: 14px }
+  .st-key-stats [data-testid="stMetricValue"] p { font-size: 30px }
+  .st-key-stats [data-testid="stCaptionContainer"] p { font-size: 13px }
+  .st-key-conversation :is(.st-key-guidance,.st-key-insights,.st-key-proof,.st-key-summary) { padding: 16px }
+}

@@ -10,10 +10,10 @@ from scout.brief import Insight, MarketBrief, clean, display_value, money, perce
 from scout.brief_export import brief_documents, markdown_text
 
 METRICS = (
-    ("relevant", "Verified relevant ads"),
-    ("distinct_employers", "Known hiring employers"),
-    ("recency", "Posted in the last 7 days"),
-    ("disclosure", "Explicit salary disclosure"),
+    ("relevant", "Relevant ads"),
+    ("distinct_employers", "Employers"),
+    ("recency", "New in 7 days"),
+    ("disclosure", "Pay disclosed"),
 )
 STAGES = {
     "intake": "Understood request",
@@ -72,6 +72,7 @@ def _ranked(facts: Iterable[Insight], *, noun: str) -> None:
         st.caption(f"No verified {noun} observations in this sample.")
         return
     count: dict[str, object] = {"field": "count", "type": "quantitative", "title": "Verified ads"}
+    counts = " · ".join(f"{row['name']} {row['count']}/{row['eligible']}" for row in data)
     st.vega_lite_chart(
         {
             "height": {"step": 28},
@@ -86,7 +87,7 @@ def _ranked(facts: Iterable[Insight], *, noun: str) -> None:
                 ],
             },
             "layer": [
-                {"mark": {"type": "bar", "cornerRadiusEnd": 4, "color": "#137C75"}},
+                {"mark": {"type": "bar", "cornerRadiusEnd": 4, "color": "#7555DE"}},
                 {
                     "mark": {"type": "text", "align": "right", "dx": -5, "color": "white"},
                     "encoding": {"text": {"field": "count"}},
@@ -94,10 +95,9 @@ def _ranked(facts: Iterable[Insight], *, noun: str) -> None:
             ],
         },
         width="stretch",
+        alt=f"Observed {noun} coverage by verified ad count. {clean(counts)}",
     )
-    st.caption(
-        markdown_text(" · ".join(f"{row['name']} {row['count']}/{row['eligible']}" for row in data))
-    )
+    st.caption(markdown_text(counts))
 
 
 def _pay_views(facts: dict[str, Insight]) -> None:
@@ -133,7 +133,7 @@ def _pay_views(facts: dict[str, Insight]) -> None:
 
 
 def _show_evidence(session: AnalysisSession, brief: MarketBrief, facts: dict[str, Insight]) -> None:
-    st.subheader("Evidence explorer")
+    st.subheader("Evidence explorer", anchor=False)
     selected = st.selectbox(
         "Finding", options=list(facts), format_func=lambda key: facts[key].label
     )
@@ -141,7 +141,7 @@ def _show_evidence(session: AnalysisSession, brief: MarketBrief, facts: dict[str
     index = brief.evidence_index
     support, eligible = index[fact.support_key], index[fact.eligible_key]
     numerator = index[fact.numerator_key] if fact.numerator_key else None
-    with st.expander("Evidence and limitations"):
+    with st.expander("Evidence and limitations", expanded=True):
         st.text(f"{fact.label} · {display_value(fact)}")
         st.text(
             f"{fact.confidence.level} confidence · {fact.support_n:,} supporting · "
@@ -150,20 +150,11 @@ def _show_evidence(session: AnalysisSession, brief: MarketBrief, facts: dict[str
         st.caption(markdown_text(fact.confidence.explanation))
         for caveat in fact.caveats:
             st.caption(markdown_text(caveat))
-        if numerator == support:
-            _show_ids("Numerator and supporting membership", support)
-        else:
-            if numerator is not None:
-                _show_ids("Numerator membership", numerator)
-            _show_ids("Supporting membership", support)
-        _show_ids("Eligible membership", eligible)
         evidence = numerator if numerator is not None else support
         if evidence:
-            examples = session.evidence_quotes(
-                evidence, skill=fact.label if fact.metric == "skill" else None
-            )
+            examples = session.evidence_quotes(fact)
             if examples:
-                st.markdown("**Verified source excerpts**")
+                st.markdown("**Example postings**")
                 for posting, quote in examples.items():
                     st.text(f"{clean(posting)} · {clean(quote)}")
             else:
@@ -171,6 +162,14 @@ def _show_evidence(session: AnalysisSession, brief: MarketBrief, facts: dict[str
         if fact.section == "compensation":
             for reason, ids in sorted(brief.run_notes.salary_exclusions.items()):
                 st.caption(f"{reason.replace('_', ' ').capitalize()} · {len(ids)} ads")
+        with st.expander("Posting IDs"):
+            if numerator == support:
+                _show_ids("Numerator and supporting membership", support)
+            else:
+                if numerator is not None:
+                    _show_ids("Numerator membership", numerator)
+                _show_ids("Supporting membership", support)
+            _show_ids("Eligible membership", eligible)
 
 
 def _show_ids(label: str, ids: tuple[str, ...]) -> None:
@@ -182,49 +181,61 @@ def _show_ids(label: str, ids: tuple[str, ...]) -> None:
 
 
 def show_brief(session: AnalysisSession, brief: MarketBrief) -> None:
-    st.header(markdown_text(brief.recommendations.title))
     period = brief.reporting_period
     location = brief.location or brief.country
     scope = brief.geographic_scope or "unspecified scope"
     date = period.as_of.strftime("%Y-%m-%d UTC") if period.as_of else "Reference date unavailable"
-    windows = ", ".join(map(str, period.executed_windows))
-    window = f"{windows} days executed" if windows else f"{period.requested_days}-day window"
-    st.text(f"{location} · {scope.title()} · {window} · {date}")
-    st.caption(f"{session.phase} · {brief.run_notes.coverage.title()} search coverage")
-    if brief.source.url:
-        st.link_button(brief.source.name, brief.source.url)
-    else:
-        st.caption(f"Source · {brief.source.name}")
-
+    windows = period.executed_windows or (period.requested_days,)
+    window = " / ".join(str(days) for days in windows) + " days"
     json_data, markdown = brief_documents(brief)
     stem = re.sub(r"[^a-z0-9]+", "-", f"{brief.role}-{location}".lower()).strip("-")[:70]
     prefix = "synthetic-" if brief.source.name == "Synthetic fixture" else ""
     stem = f"{prefix}market-brief-{stem}"
-    with st.container(horizontal=True):
-        st.download_button(
-            "Download JSON", json_data, f"{stem}.json", "application/json", on_click="ignore"
-        )
-        st.download_button(
-            "Download Markdown", markdown, f"{stem}.md", "text/markdown", on_click="ignore"
-        )
+    with st.container(key="report-head", horizontal=True, vertical_alignment="center"):
+        with st.container(key="heading", gap=None):
+            st.header(markdown_text(brief.recommendations.title), anchor=False)
+            st.text(f"{location} · {scope.title()} · {window} · {date}")
+            st.caption(f"{brief.run_notes.coverage.title()} search coverage")
+        with st.popover("Download", icon=":material/download:", key="download"):
+            st.download_button(
+                "Download Markdown",
+                markdown,
+                f"{stem}.md",
+                "text/markdown",
+                icon=":material/description:",
+                on_click="ignore",
+                width="stretch",
+            )
+            st.download_button(
+                "Download JSON",
+                json_data,
+                f"{stem}.json",
+                "application/json",
+                icon=":material/data_object:",
+                on_click="ignore",
+                width="stretch",
+            )
+    if brief.source.url:
+        st.link_button(brief.source.name, brief.source.url)
 
     facts = {item.id: item for item in brief.insights}
-    columns = st.columns(4)
-    for column, (key, label) in zip(columns, METRICS, strict=True):
-        fact = facts[key]
-        value = (
-            percentage(fact.value)
-            if fact.value is not None and fact.unit == "share"
-            else display_value(fact)
-        )
-        with column:
-            st.metric(label, value, border=True)
-            detail = (
-                f"{fact.numerator_n} of {fact.denominator_n} eligible ads"
-                if fact.numerator_n is not None
-                else f"{fact.support_n} supporting / {fact.denominator_n} eligible ads"
+    with st.container(key="stats"):
+        columns = st.columns(4)
+        for column, (key, label) in zip(columns, METRICS, strict=True):
+            fact = facts[key]
+            value = (
+                percentage(fact.value)
+                if fact.value is not None and fact.unit == "share"
+                else display_value(fact)
             )
-            st.caption(f"{fact.confidence.level} confidence · {detail}")
+            with column:
+                st.metric(label, value)
+                detail = (
+                    f"{fact.numerator_n} of {fact.denominator_n} ads"
+                    if fact.numerator_n is not None
+                    else f"{fact.support_n} supporting ads"
+                )
+                st.caption(f"{detail}  \n{fact.confidence.level} confidence")
     if (
         brief.run_notes.coverage != "complete"
         or brief.run_notes.counts.relevant < brief.run_notes.counts.target
@@ -235,56 +246,65 @@ def show_brief(session: AnalysisSession, brief: MarketBrief) -> None:
             f"against a target of {brief.run_notes.counts.target}. Counts describe observed ads."
         )
 
-    st.subheader("Executive summary")
-    st.markdown(markdown_text(" ".join(brief.executive_summary)))
-    st.subheader("Hiring recommendations")
+    with st.container(key="summary"):
+        st.subheader("Market snapshot", anchor=False)
+        st.markdown(markdown_text(" ".join(brief.executive_summary)))
     rec = brief.recommendations
-    st.text(f"Suggested job title · {rec.title}")
-    st.caption(markdown_text(rec.title_reason))
-    outlook = brief.outlook
-    placeholder = (
-        " · Insufficient-evidence placeholder"
-        if outlook.reason.startswith("Insufficient evidence")
-        else ""
-    )
-    st.text(
-        f"Hiring outlook · {outlook.label} · {outlook.confidence.level} confidence{placeholder}"
-    )
-    st.caption(markdown_text(outlook.reason))
-    st.caption(
-        "The outlook uses observed demand. Candidate supply and time-to-hire are unmeasured."
-    )
-    pay = rec.salary
-    if pay.band and pay.currency:
-        st.text(
-            f"Starting pay · {money(pay.band.low, pay.currency)} to "
-            f"{money(pay.band.high, pay.currency)} per year"
-        )
-    else:
-        st.text("No starting salary band recommended")
-    st.caption(markdown_text(f"{pay.reason} {pay.next_action}"))
-    if rec.skills:
-        st.text("Skills to emphasize · " + ", ".join(facts[key].label for key in rec.skills))
-    st.caption(markdown_text(rec.skills_guidance))
+    with st.container(key="guidance"):
+        st.subheader("Hiring recommendations", anchor=False)
+        with st.container(key="decisions"):
+            with st.container(key="job-title"):
+                st.markdown(":material/work_outline:  Suggested job title")
+                st.text(rec.title)
+                st.caption(markdown_text(rec.title_reason))
+            with st.container(key="pay"):
+                st.markdown(":material/payments:  Starting pay")
+                pay = rec.salary
+                if pay.band and pay.currency:
+                    st.text(
+                        f"{money(pay.band.low, pay.currency)} to "
+                        f"{money(pay.band.high, pay.currency)} per year"
+                    )
+                else:
+                    st.text("No starting salary band recommended")
+                st.caption(markdown_text(f"{pay.reason} {pay.next_action}"))
+            with st.container(key="skills"):
+                st.markdown(":material/layers:  Skills to emphasize")
+                if rec.skills:
+                    st.text(", ".join(facts[key].label for key in rec.skills))
+                st.caption(markdown_text(rec.skills_guidance))
+            with st.container(key="outlook"):
+                st.markdown(":material/trending_up:  Hiring outlook")
+                outlook = brief.outlook
+                placeholder = (
+                    " · Insufficient-evidence placeholder"
+                    if outlook.reason.startswith("Insufficient evidence")
+                    else ""
+                )
+                st.text(f"{outlook.label} · {outlook.confidence.level} confidence{placeholder}")
+                st.caption(markdown_text(outlook.reason))
+                st.caption("Based on ads. Candidate supply and time to hire are unmeasured.")
 
-    skills, employers, geography, compensation = st.tabs(
-        ["Skills", "Employers", "Geography", "Compensation"]
-    )
-    with skills:
-        _ranked((fact for fact in brief.insights if fact.metric == "skill"), noun="skill")
-        st.caption("An unmentioned skill has unknown status in a partial job snippet.")
-    with employers:
-        _ranked((fact for fact in brief.insights if fact.metric == "employer"), noun="employer")
-        st.caption(f"Known employer coverage · {display_value(facts['employer_coverage'])}")
-    with geography:
-        _ranked(
-            (fact for fact in brief.insights if fact.id.startswith("relevant_geo_")),
-            noun="geographic",
+    with st.container(key="insights"):
+        skills, employers, geography, compensation = st.tabs(
+            ["Skills", "Employers", "Geography", "Compensation"]
         )
-    with compensation:
-        st.text(f"Explicit salary disclosure · {display_value(facts['disclosure'])}")
-        _pay_views(facts)
-    _show_evidence(session, brief, facts)
+        with skills:
+            _ranked((fact for fact in brief.insights if fact.metric == "skill"), noun="skill")
+            st.caption("An unmentioned skill has unknown status in a partial job snippet.")
+        with employers:
+            _ranked((fact for fact in brief.insights if fact.metric == "employer"), noun="employer")
+            st.caption(f"Known employer coverage · {display_value(facts['employer_coverage'])}")
+        with geography:
+            _ranked(
+                (fact for fact in brief.insights if fact.id.startswith("relevant_geo_")),
+                noun="geographic",
+            )
+        with compensation:
+            st.text(f"Explicit salary disclosure · {display_value(facts['disclosure'])}")
+            _pay_views(facts)
+    with st.container(key="proof"):
+        _show_evidence(session, brief, facts)
     with st.expander("Sample limitations"):
         for limitation in brief.limitations:
             st.markdown("- " + markdown_text(limitation))

@@ -1,0 +1,10 @@
+<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" fill="none">
+  <defs>
+    <linearGradient id="glass" x1="10" y1="4" x2="56" y2="61" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#b09aff"/><stop offset=".48" stop-color="#7951ee"/><stop offset="1" stop-color="#4c28c2"/>
+    </linearGradient>
+  </defs>
+  <circle cx="32" cy="32" r="31" fill="url(#glass)"/>
+  <path d="M32 7Q35 29 57 32Q35 35 32 57Q29 35 7 32Q29 29 32 7Z" fill="#fff" transform="rotate(32 32 32)"/>
+  <circle cx="45" cy="16" r="3.2" fill="white"/>
+</svg>
