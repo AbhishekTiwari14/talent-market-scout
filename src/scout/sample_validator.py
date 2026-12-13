@@ -64,7 +64,8 @@ MANCHESTER_REQUEST = "Engineer, Manchester, United Kingdom"
 MANCHESTER_ANSWER = "Software Engineer, Manchester, United Kingdom. Report salaries in GBP."
 MANCHESTER_QUESTION_ID = "4c81b635-76a9-4961-ab77-a9aaa32026d5"
 MANCHESTER_QUESTIONS = (
-    "Could you specify the engineering discipline (e.g., Software, Mechanical, Civil) for the role?",
+    "Could you specify the engineering discipline "
+    "(e.g., Software, Mechanical, Civil) for the role?",
 )
 MANCHESTER_TIME = datetime.fromisoformat("2026-12-13T13:14:39.805284+00:00")
 MANCHESTER_EXPORT_SHA256 = {
