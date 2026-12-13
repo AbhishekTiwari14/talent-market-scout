@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
-from langgraph.graph import END, StateGraph
+from langgraph.graph import StateGraph
 from pydantic import ValidationError
 
 from scout.adzuna import (
@@ -524,7 +524,7 @@ def attach_search(
     graph.add_conditional_edges("evaluate_relevance", after_eval)
     graph.add_edge("next_page", "fetch_page")
     graph.add_edge("broaden", "choose_tool")
-    graph.add_edge("summarize_search", END)
+    graph.add_edge("summarize_search", "compute_metrics")
 
 
 def _relevant(state: SearchState) -> int:

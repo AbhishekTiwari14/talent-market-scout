@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 
@@ -186,7 +187,7 @@ def observations(result: SearchResult, args: SearchArgs) -> dict[str, object]:
         "ends_in_ellipsis": sum(row.description.rstrip().endswith(("...", "…")) for row in rows),
         "employer": sum(bool(row.company and row.company.display_name) for row in rows),
         "location": sum(bool(row.location and row.location.display_name) for row in rows),
-        "posting_date": sum(row.created is not None for row in rows),
+        "posting_date": sum(isinstance(row.created, datetime) for row in rows),
     }
 
 

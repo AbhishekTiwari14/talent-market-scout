@@ -156,6 +156,7 @@ graph TD;
 	next_page(next_page)
 	broaden(broaden)
 	summarize_search(summarize_search)
+	compute_metrics(compute_metrics)
 	prepare_analysis(prepare_analysis)
 	analyse_batch(analyse_batch)
 	validate_analysis(validate_analysis)
@@ -189,12 +190,80 @@ graph TD;
 	validate_analysis -.-> __end__;
 	validate_analysis -.-> evaluate_relevance;
 	prepare_plan --> __end__;
-	summarize_search --> __end__;
+	summarize_search --> compute_metrics;
+	validate_analysis -.-> compute_metrics;
+	compute_metrics --> __end__;
 	unresolved --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc
 ```
+
+## Market metrics
+
+The graph computes metrics after the final search summary. Inspect a completed run
+or recompute an older checkpoint from its validated rows with a read-only command.
+The command makes no Gemini or Adzuna requests. Use a synthetic run to try it locally.
+
+```powershell
+uv run --offline scout analyse --synthetic 5 --output runs/metrics-demo.sqlite
+uv run --offline scout metrics <thread-id> --db runs/metrics-demo.sqlite
+```
+
+The versioned JSON contains typed facts, an evidence index, posting-level source
+spans and exclusion reasons, and search page logs. Each fact resolves to its
+supporting and eligible posting IDs. Rates carry a separate numerator and its
+evidence key. Imports recalculate the findings from their evidence. Use the
+`evidence` command on the same checkpoint to inspect analysis decisions.
+
+- **Demand.** Count unique verified relevant ads for market metrics. Report
+  unresolved, irrelevant and failed analyses separately. Provider totals stay per
+  query and page because results overlap. Market metrics describe observed ads,
+  which may cover multiple vacancies. Search caps, broadening and target shortfalls
+  affect interpretation. Date coverage uses relevant ads. The recency denominator
+  includes only valid dates at or before the frozen UTC reference time. The inclusive
+  recency interval starts seven days earlier. Dates lacking a time zone use UTC.
+- **Geography and employers.** Use the validated work-location evidence. Classify
+  each ad once as local, explicitly multi-location, eligible remote, unresolved or
+  mismatched. Preserve unknown eligibility when the snippet gives too little
+  detail. Count known employers after normalizing case, punctuation, whitespace
+  and common legal suffixes. Keep unknown employers separate.
+- **Skills and titles.** Count each verified canonical skill once per relevant ad.
+  Divide skill counts by all relevant ads and give verified skill coverage
+  separately. Snippet omissions leave skill requirements unknown. Rank by count
+  and break ties using the normalized label. The suggested title uses the most
+  frequent compatible observed title with requested seniority when supported,
+  otherwise the canonical requested role.
+- **Compensation.** Count verified explicit disclosures, strict comparable pay and
+  contextual comparable pay separately. Each coverage rate uses all relevant ads.
+  With zero relevant ads, rates are unavailable. The requested currency takes
+  precedence over the market currency. Annual pay is unchanged, monthly pay is
+  multiplied by 12 and weekly pay by 52. Explicit full-time hourly pay uses stated
+  weekly hours or an identified assumption of 40 hours per week for 52 weeks.
+  Each posted range contributes one midpoint. P25, median and P75 use linear
+  interpolation at `(n − 1) × p` over pooled annual values. Predictions, provider
+  numbers without verified advertised evidence, unsafe schedules, unclear units,
+  conflicting pay, and other currencies are excluded from the comparable views.
+  No currency conversion is performed. The contextual view can infer USD from a
+  bare dollar sign with an established period and explicit US work and pay scope
+  without conflicting evidence. Other ambiguous currency symbols stay unknown.
+  Inferred currency caps confidence at Medium and any view using it omits its own
+  salary band. One comparable ad yields a single observation. Two to four yield
+  descriptive quartiles. Five or more strict observations can support an observed
+  P25–P75 starting band qualified by coverage.
+- **Confidence and outlook.** High requires at least 30 supporting ads, 80%
+  usable evidence coverage and no material conflict. Medium requires at least
+  10 supporting ads and 50% coverage. Other findings are Low. Partial or
+  incomplete analysis, snippets for skill findings and currency inference cap
+  confidence at Medium. Material conflicts cap confidence at Low. The demand
+  proxy defaults to Competitive. A complete 30-day search needs at least 30
+  relevant ads and 80% date and employer coverage. Within those conditions,
+  Hard to fill requires at least 50% recent ads and 10 employers. Favourable
+  requires at most 15% recent ads and four employers. Thin or incomplete results
+  use the Low-confidence Competitive fallback. A complete outage returns a
+  retryable error. The feed leaves candidate supply and time-to-hire unmeasured.
+
+Market data attribution [The Adzuna API](https://www.adzuna.co.uk/).
 
 ## Live feasibility probes
 

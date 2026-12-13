@@ -8,19 +8,20 @@ import logging
 import sqlite3
 import sys
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langsmith import tracing_context
-from pydantic import ValidationError
 
 from scout.adzuna import DisplayName, Posting
 from scout.analysis import AnalysisDependencies, AnalysisLimits, ModelReply
 from scout.analysis_model import GeminiAnalysis
 from scout.graph import IntakeState, build_graph
 from scout.intake import IntakeError, SearchPlan
+from scout.metrics import inspect_metrics
 from scout.postings import Origin, StoredPosting
 from scout.runner import IntakeRunner, gemini_credentials
 
@@ -45,13 +46,14 @@ def register_analysis_commands(
     for command, help_text in (
         ("analysis-summary", "read analysis coverage from a checkpoint"),
         ("evidence", "inspect selected posting evidence offline"),
+        ("metrics", "compute or inspect market metrics offline"),
     ):
         inspect = subparsers.add_parser(command, help=help_text)
         inspect.add_argument("thread_id")
         inspect.add_argument("--db", type=Path, required=True)
         if command == "evidence":
             inspect.add_argument("--id", action="append", default=[])
-        else:
+        elif command == "analysis-summary":
             inspect.add_argument(
                 "--calls", action="store_true", help="include per-call usage and latency"
             )
@@ -137,6 +139,7 @@ def _show(data: object) -> None:
 def _analyse(args: argparse.Namespace) -> int:
     live: GeminiAnalysis | None = None
     limits = AnalysisLimits(concurrency=args.concurrency)
+    metadata: IntakeState = {}
     if args.source:
         if not (args.thread_id and args.live and args.gemini_budget):
             raise IntakeError("Saved analysis requires --thread-id, --live and --gemini-budget")
@@ -159,6 +162,12 @@ def _analyse(args: argparse.Namespace) -> int:
             if (not args.indices or index in selection)
             and (not args.exclude_indices or index not in selection)
         }
+        if "as_of" in saved:
+            metadata["as_of"] = saved["as_of"]
+        if postings.keys() == all_postings.keys():
+            for field in ("search_history", "termination", "summary", "warnings"):
+                if field in saved:
+                    metadata[field] = saved[field]
         try:
             live = GeminiAnalysis(*gemini_credentials(), args.gemini_budget)
         except IntakeError:
@@ -177,9 +186,11 @@ def _analyse(args: argparse.Namespace) -> int:
             raise IntakeError("Synthetic analysis takes no live or saved-source arguments")
         plan, postings = _synthetic(args.synthetic)
         deps = AnalysisDependencies(_synthetic_model, limits)
+        metadata["as_of"] = datetime(2026, 1, 1, tzinfo=UTC).isoformat()
     thread_id = str(uuid4())
     args.output.parent.mkdir(parents=True, exist_ok=True)
     initial: IntakeState = {
+        **metadata,
         "analysis_requested": True,
         "plan": plan.model_dump(mode="json"),
         "postings": postings,
@@ -203,6 +214,10 @@ def _analyse(args: argparse.Namespace) -> int:
 
 def _inspect(args: argparse.Namespace) -> int:
     state = read_checkpoint(args.db, args.thread_id)
+    if args.command == "metrics":
+        result = inspect_metrics(state)
+        _show(result.model_dump(mode="json"))
+        return 2 if result.findings.search_completeness == "unavailable" else 0
     if "analysis_summary" not in state:
         raise IntakeError("This thread has no posting analysis summary")
     if args.command == "analysis-summary":
@@ -246,7 +261,7 @@ def run_analysis_command(args: argparse.Namespace) -> int:
         return _analyse(args) if args.command == "analyse" else _inspect(args)
     except IntakeError as error:
         print(error, file=sys.stderr)
-    except (OSError, sqlite3.Error, ValidationError):
+    except (OSError, sqlite3.Error, ValueError):
         print("Could not read or validate the local analysis checkpoint", file=sys.stderr)
     finally:
         logging.disable(previous)

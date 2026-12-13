@@ -34,7 +34,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command in {"start", "inspect", "resume", "plan", "search", "summary"}:
         return run_command(args)
-    if args.command in {"analyse", "analysis-summary", "evidence"}:
+    if args.command in {"analyse", "analysis-summary", "evidence", "metrics"}:
         return run_analysis_command(args)
     if args.command == "probe":
         from scout.adzuna import ProbeError

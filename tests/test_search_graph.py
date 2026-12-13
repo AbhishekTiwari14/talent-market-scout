@@ -11,6 +11,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from scout.adzuna import Adzuna, ProviderError, search_tool
 from scout.analysis import AnalysisDependencies, ModelReply
 from scout.intake import IntakeError
+from scout.metrics import MarketMetrics
 from scout.runner import IntakeRunner
 from scout.search import SearchDependencies, SearchLimits, checked_call, signature
 
@@ -167,6 +168,10 @@ def test_first_round_sufficient():
     assert f.http[0][1]["results_per_page"] == "50"
     assert f.http[0][1]["max_days_old"] == "30"
     assert f.http[0][1]["where"] == "Bangalore"
+    metrics = MarketMetrics.model_validate(state["metrics"])
+    assert state["trace"][-2:] == ["summarize_search", "compute_metrics"]
+    assert metrics.findings.facts["relevant"].value == 2
+    assert metrics.findings.facts["provider_total:1:1"].value == 700
 
 
 def test_expansion_uses_unique_relevant_count_and_minimal_context():
@@ -177,7 +182,8 @@ def test_expansion_uses_unique_relevant_count_and_minimal_context():
         ],
         intent={"target": 2},
     )
-    s = f.run()["summary"]
+    state = f.run()
+    s = state["summary"]
     assert s["outcome"] == "target_met"
     assert (s["raw"], s["duplicates"], s["unique"], s["relevant"], s["irrelevant"]) == (
         5,
@@ -187,6 +193,11 @@ def test_expansion_uses_unique_relevant_count_and_minimal_context():
         1,
     )
     assert [r["pages"][0]["provider_total"] for r in s["rounds"]] == [999, 321]
+    facts = MarketMetrics.model_validate(state["metrics"]).findings.facts
+    assert facts["provider_total:1:1"].value == 999
+    assert facts["provider_total:2:1"].value == 321
+    assert facts["raw"].value == 5
+    assert facts["duplicates"].value == 2
     assert [params["what"] for _, params in f.http] == ["Data Analyst", "Analytics Specialist"]
     assert {params["where"] for _, params in f.http} == {"Bangalore"}
     assert BODY not in f.prompts[1]

@@ -22,6 +22,7 @@ from scout.intake import (
     make_plan,
     resolve_geography,
 )
+from scout.metrics import compute_metrics
 from scout.search import SearchDependencies, SearchState, attach_search
 
 Status = Literal["intake", "waiting", "ready", "unresolved", "failed"]
@@ -37,13 +38,13 @@ class AnswerRecord(QuestionBatch):
 
 
 class IntakeState(SearchState, total=False):
-    as_of: str
     pending: QuestionBatch | None
     reply: object
     history: list[AnswerRecord]
     rounds: int
     status: Status
     issue: str
+    metrics: dict[str, object]
 
 
 def step(state: IntakeState, node: str) -> list[str]:
@@ -183,6 +184,15 @@ def build_graph(
     graph.add_node("merge_answer", merge_answer)
     graph.add_node("prepare_plan", prepare_plan)
     graph.add_node("unresolved", unresolved)
+
+    def market_metrics(state: IntakeState) -> IntakeState:
+        return {
+            "metrics": compute_metrics(state).model_dump(mode="json"),
+            "trace": step(state, "compute_metrics"),
+        }
+
+    graph.add_node("compute_metrics", market_metrics)
+    graph.add_edge("compute_metrics", END)
 
     def entry(state: IntakeState) -> Literal["intake", "prepare_search", "prepare_analysis"]:
         if state.get("analysis_requested"):

@@ -163,6 +163,7 @@ def merge_batches(
 
 
 class AnalysisState(TypedDict, total=False):
+    as_of: str
     plan: dict[str, object]
     postings: dict[str, dict[str, object]]
     new_ids: list[str]
@@ -496,8 +497,12 @@ def attach_analysis(
             "trace": [*state.get("trace", []), *steps, "validate_analysis"],
         }
 
-    def after_analysis(state: AnalysisState) -> Literal["evaluate_relevance", "__end__"]:
-        return "__end__" if state.get("analysis_requested") else "evaluate_relevance"
+    def after_analysis(
+        state: AnalysisState,
+    ) -> Literal["evaluate_relevance", "compute_metrics", "__end__"]:
+        if not state.get("analysis_requested"):
+            return "evaluate_relevance"
+        return "compute_metrics" if state.get("as_of") else "__end__"
 
     graph.add_node("prepare_analysis", prepare_analysis)
     graph.add_node("analyse_batch", RunnableLambda(worker), input_schema=BatchInput)

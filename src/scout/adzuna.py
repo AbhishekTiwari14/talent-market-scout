@@ -96,12 +96,24 @@ class Posting(BaseModel):
     company: DisplayName | None = None
     location: DisplayName | None = None
     redirect_url: str | None = None
-    created: datetime | None = None
+    created: datetime | str | None = None
     salary_min: float | None = None
     salary_max: float | None = None
     salary_is_predicted: bool | None = None
     salary_currency: str | None = None
     salary_period: str | None = None
+
+    @field_validator("created", mode="before")
+    @classmethod
+    def preserve_invalid_date(cls, value: object) -> object:
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value)
+            except ValueError:
+                return value
+        if value is None or isinstance(value, datetime):
+            return value
+        return "invalid date"
 
     @field_validator("salary_is_predicted", mode="before")
     @classmethod
