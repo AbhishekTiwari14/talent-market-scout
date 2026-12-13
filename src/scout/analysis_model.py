@@ -51,8 +51,8 @@ def _provider_schema(value: Any) -> Any:
     return value
 
 
-class GeminiAnalysis:
-    def __init__(self, model_id: str, api_key: str, budget: int) -> None:
+class StructuredGemini:
+    def __init__(self, model_id: str, api_key: str, budget: int, schema: dict[str, Any]) -> None:
         self.requests = 0
         lock = Lock()
 
@@ -69,9 +69,7 @@ class GeminiAnalysis:
         self._structured = gemini_model(
             model_id, api_key, client_args=client_args
         ).with_structured_output(
-            # Parse the envelope as JSON so Python can keep valid rows even if
-            # another row fails the same Pydantic schema locally.
-            _provider_schema(ExtractionBatch.model_json_schema()),
+            _provider_schema(schema),
             method="json_schema",
             include_raw=True,
         )
@@ -94,3 +92,9 @@ class GeminiAnalysis:
             usage.get("output_tokens") if usage else None,
             usage.get("total_tokens") if usage else None,
         )
+
+
+class GeminiAnalysis(StructuredGemini):
+    def __init__(self, model_id: str, api_key: str, budget: int) -> None:
+        # Keep valid rows when another row fails local validation.
+        super().__init__(model_id, api_key, budget, ExtractionBatch.model_json_schema())

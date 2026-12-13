@@ -19,11 +19,12 @@ from langsmith import tracing_context
 from scout.adzuna import DisplayName, Posting
 from scout.analysis import AnalysisDependencies, AnalysisLimits, ModelReply
 from scout.analysis_model import GeminiAnalysis
+from scout.brief_export import export_brief
 from scout.graph import IntakeState, build_graph
 from scout.intake import IntakeError, SearchPlan
 from scout.metrics import inspect_metrics
 from scout.postings import Origin, StoredPosting
-from scout.runner import IntakeRunner, gemini_credentials
+from scout.runner import IntakeRunner, gemini_credentials, replay_brief
 
 
 def register_analysis_commands(
@@ -47,6 +48,7 @@ def register_analysis_commands(
         ("analysis-summary", "read analysis coverage from a checkpoint"),
         ("evidence", "inspect selected posting evidence offline"),
         ("metrics", "compute or inspect market metrics offline"),
+        ("brief", "export a completed or saved market brief offline"),
     ):
         inspect = subparsers.add_parser(command, help=help_text)
         inspect.add_argument("thread_id")
@@ -57,6 +59,18 @@ def register_analysis_commands(
             inspect.add_argument(
                 "--calls", action="store_true", help="include per-call usage and latency"
             )
+        elif command == "brief":
+            inspect.add_argument("--output-dir", type=Path, default=Path("runs/briefs"))
+
+
+def replay_provenance(saved: IntakeState) -> IntakeState:
+    metadata: IntakeState = {}
+    original = saved.get("request", saved.get("summary", {}).get("request"))
+    if isinstance(original, str):
+        metadata["request"] = original
+    if "history" in saved:
+        metadata["history"] = saved["history"]
+    return metadata
 
 
 def read_checkpoint(path: Path, thread_id: str) -> IntakeState:
@@ -151,6 +165,7 @@ def _analyse(args: argparse.Namespace) -> int:
         if not saved.get("summary") or "postings" not in saved:
             raise IntakeError("Source thread has no completed search with saved postings")
         plan = SearchPlan.model_validate(saved["plan"])
+        metadata.update(replay_provenance(saved))
         all_postings = saved["postings"]
         indexed = list(all_postings)
         selection = set(args.indices or args.exclude_indices or [])
@@ -214,6 +229,10 @@ def _analyse(args: argparse.Namespace) -> int:
 
 def _inspect(args: argparse.Namespace) -> int:
     state = read_checkpoint(args.db, args.thread_id)
+    if args.command == "brief":
+        brief, _ = replay_brief({**state, **replay_provenance(state)})
+        print(f"Brief files: {export_brief(brief, args.output_dir, args.thread_id)}")
+        return 0
     if args.command == "metrics":
         result = inspect_metrics(state)
         _show(result.model_dump(mode="json"))

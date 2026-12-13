@@ -13,6 +13,7 @@ from langgraph.types import interrupt
 from pydantic import ValidationError
 
 from scout.analysis import AnalysisDependencies, attach_analysis
+from scout.brief import MarketBrief, build_brief
 from scout.intake import (
     PROMPT,
     Clarification,
@@ -23,8 +24,9 @@ from scout.intake import (
     reconcile_arrangement,
     resolve_geography,
 )
-from scout.metrics import compute_metrics
+from scout.metrics import MarketMetrics, compute_metrics
 from scout.search import SearchDependencies, SearchState, attach_search
+from scout.writer import OFFLINE_WRITER, Writer, choose
 
 Status = Literal["intake", "waiting", "ready", "unresolved", "failed"]
 
@@ -38,6 +40,16 @@ class AnswerRecord(QuestionBatch):
     answer: str
 
 
+class LiveWorkflow(TypedDict):
+    http_budget: int
+    pages_per_round: int
+    page_budget: int
+    retries: int
+    analysis_concurrency: int
+    analysis_budget: int
+    writer_budget: int
+
+
 class IntakeState(SearchState, total=False):
     pending: QuestionBatch | None
     reply: object
@@ -46,6 +58,13 @@ class IntakeState(SearchState, total=False):
     status: Status
     issue: str
     metrics: dict[str, object]
+    live_workflow: LiveWorkflow
+    brief_requested: bool
+    brief_replay: bool
+    brief_candidate: str
+    brief: str
+    brief_error: str
+    writer_calls: list[dict[str, object]]
 
 
 def step(state: IntakeState, node: str) -> list[str]:
@@ -98,6 +117,7 @@ def build_graph(
     saver: BaseCheckpointSaver[str],
     search: SearchDependencies | None = None,
     analysis: AnalysisDependencies | None = None,
+    writer: Writer = OFFLINE_WRITER,
 ) -> CompiledStateGraph[IntakeState, None, IntakeState, IntakeState]:
     def intake(state: IntakeState) -> IntakeState:
         trace = step(state, "intake")
@@ -163,6 +183,7 @@ def build_graph(
         return {
             "plan": plan.model_dump(mode="json"),
             "status": "ready",
+            "search_requested": bool(state.get("live_workflow")),
             "trace": step(state, "prepare_plan"),
         }
 
@@ -192,13 +213,58 @@ def build_graph(
             "trace": step(state, "compute_metrics"),
         }
 
-    graph.add_node("compute_metrics", market_metrics)
-    graph.add_edge("compute_metrics", END)
+    def after_metrics(state: IntakeState) -> Literal["generate_brief", "__end__"]:
+        return "generate_brief" if state.get("brief_requested") else "__end__"
 
-    def entry(state: IntakeState) -> Literal["intake", "prepare_search", "prepare_analysis"]:
+    def generate_brief(state: IntakeState) -> IntakeState:
+        updates: IntakeState = {"trace": step(state, "generate_brief")}
+        metrics = MarketMetrics.model_validate(state["metrics"])
+        if error := metrics.findings.retryable_error:
+            if metrics.findings.search_completeness == "unavailable":
+                error = {
+                    "authentication": "Adzuna authentication failed. Check credentials and retry.",
+                    "rate_limited": "Adzuna rate limited the request. Retry after the cooldown.",
+                    "http_budget": "Search HTTP budget exhausted before a successful response.",
+                    "unsupported_search_scope": "Adzuna cannot query the planned scope.",
+                }.get(metrics.evidence.termination or "", error)
+            return {**updates, "brief_error": error}
+        selection = choose(metrics, writer)
+        brief = build_brief(state, metrics, selection.plan, selection.mode, selection.reason)
+        return {
+            **updates,
+            "brief_candidate": brief.model_dump_json(),
+            "writer_calls": list(selection.calls),
+        }
+
+    def validate_brief(state: IntakeState) -> IntakeState:
+        brief = MarketBrief.model_validate_json(state["brief_candidate"])
+        return {
+            "brief": brief.model_dump_json(),
+            "brief_candidate": "",
+            "trace": step(state, "validate_brief"),
+        }
+
+    def after_generate(state: IntakeState) -> Literal["validate_brief", "__end__"]:
+        return "__end__" if state.get("brief_error") else "validate_brief"
+
+    graph.add_node("compute_metrics", market_metrics)
+    graph.add_node("generate_brief", generate_brief)
+    graph.add_node("validate_brief", validate_brief)
+    graph.add_conditional_edges("compute_metrics", after_metrics)
+    graph.add_conditional_edges("generate_brief", after_generate)
+    graph.add_edge("validate_brief", END)
+
+    def entry(
+        state: IntakeState,
+    ) -> Literal["intake", "prepare_search", "prepare_analysis", "generate_brief"]:
+        if state.get("brief_replay"):
+            return "generate_brief"
         if state.get("analysis_requested"):
             return "prepare_analysis"
         return "prepare_search" if state.get("search_requested") else "intake"
+
+    def after_plan(state: IntakeState) -> Literal["prepare_search", "__end__"]:
+        return "prepare_search" if state.get("live_workflow") else "__end__"
 
     attach_search(graph, search)
     attach_analysis(graph, search.analysis if search else analysis)
@@ -207,6 +273,6 @@ def build_graph(
     graph.add_edge("prepare_questions", "await_answer")
     graph.add_edge("await_answer", "merge_answer")
     graph.add_conditional_edges("merge_answer", after_merge)
-    graph.add_edge("prepare_plan", END)
+    graph.add_conditional_edges("prepare_plan", after_plan)
     graph.add_edge("unresolved", END)
     return graph.compile(checkpointer=saver)

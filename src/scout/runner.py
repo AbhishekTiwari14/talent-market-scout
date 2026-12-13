@@ -13,6 +13,7 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
+from typing import cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -21,6 +22,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command, StateSnapshot
 from langsmith import tracing_context
@@ -29,11 +31,15 @@ from pydantic import ValidationError
 from scout.adzuna import Adzuna, ProbeError
 from scout.analysis import AnalysisDependencies, AnalysisLimits
 from scout.analysis_model import GeminiAnalysis
-from scout.graph import IntakeState, build_graph
+from scout.brief import MarketBrief
+from scout.brief_export import export_brief
+from scout.graph import IntakeState, LiveWorkflow, build_graph
 from scout.intake import Clarification, IntakeError, IntakeModel, configured_intake
+from scout.metrics import inspect_metrics
 from scout.probe import gemini, measured
 from scout.search import SearchDependencies, SearchLimits
 from scout.settings import Settings, SettingsError
+from scout.writer import OFFLINE_WRITER, Writer, configured_writer
 
 
 class IntakeRunner:
@@ -42,8 +48,9 @@ class IntakeRunner:
         model: IntakeModel,
         saver: BaseCheckpointSaver[str],
         search: SearchDependencies | None = None,
+        writer: Writer = OFFLINE_WRITER,
     ) -> None:
-        self.graph = build_graph(model, saver, search)
+        self.graph = build_graph(model, saver, search, writer=writer)
         self._search_enabled = search is not None
         self._search_concurrency = search.analysis.limits.concurrency if search else 1
         self._lock = RLock()
@@ -56,7 +63,13 @@ class IntakeRunner:
             raise IntakeError("Invalid thread ID") from None
         return {"configurable": {"thread_id": str(uid)}}
 
-    def start(self, request: str) -> str:
+    def _execution_config(self, thread_id: str) -> RunnableConfig:
+        config = self.config(thread_id)
+        config["recursion_limit"] = 180
+        config["max_concurrency"] = self._search_concurrency
+        return config
+
+    def start(self, request: str, *, workflow: LiveWorkflow | None = None) -> str:
         request = request.strip()
         if not request or len(request) > 4000:
             raise IntakeError("Enter a hiring request between 1 and 4000 characters")
@@ -68,8 +81,12 @@ class IntakeRunner:
             "rounds": 0,
             "history": [],
         }
+        if workflow is not None:
+            if not self._search_enabled:
+                raise IntakeError("Live search access was not configured")
+            initial.update({"live_workflow": workflow, "brief_requested": True})
         with tracing_context(enabled=False):
-            self.graph.invoke(initial, self.config(thread_id))
+            self.graph.invoke(initial, self._execution_config(thread_id))
         return thread_id
 
     def inspect(self, thread_id: str) -> StateSnapshot:
@@ -92,10 +109,12 @@ class IntakeRunner:
                 raise IntakeError("This run has no pending clarification")
             if reply.question_id != pending["question_id"]:
                 raise IntakeError("Stale or wrong-thread question ID")
+            if snapshot.values.get("live_workflow") and not self._search_enabled:
+                raise IntakeError("Resume this workflow with live search access")
             with tracing_context(enabled=False):
                 self.graph.invoke(
                     Command(resume={snapshot.interrupts[0].id: reply.model_dump(mode="json")}),
-                    self.config(thread_id),
+                    self._execution_config(thread_id),
                 )
 
     def search(self, thread_id: str) -> None:
@@ -109,11 +128,39 @@ class IntakeRunner:
                 raise IntakeError("Complete clarification before starting a search")
             if not self._search_enabled:
                 raise IntakeError("Live search access was not configured")
-            config = self.config(thread_id)
-            config["recursion_limit"] = 100
-            config["max_concurrency"] = self._search_concurrency
             with tracing_context(enabled=False):
-                self.graph.invoke({"search_requested": True}, config)
+                self.graph.invoke({"search_requested": True}, self._execution_config(thread_id))
+
+    def brief(self, thread_id: str) -> MarketBrief:
+        snapshot = self.inspect(thread_id)
+        return completed_brief(cast(IntakeState, snapshot.values))
+
+
+def completed_brief(state: IntakeState) -> MarketBrief:
+    if state.get("brief_error"):
+        raise IntakeError(state["brief_error"])
+    if not state.get("brief"):
+        raise IntakeError("This run has no validated brief. Complete the workflow first.")
+    return MarketBrief.model_validate_json(state["brief"])
+
+
+def replay_brief(
+    state: IntakeState, writer: Writer = OFFLINE_WRITER
+) -> tuple[MarketBrief, list[dict[str, object]]]:
+    if state.get("brief") or state.get("brief_error"):
+        return completed_brief(state), state.get("writer_calls", [])
+    metrics = inspect_metrics(state)
+    graph = build_graph(lambda _: None, InMemorySaver(), writer=writer)
+    with tracing_context(enabled=False):
+        result = graph.invoke(
+            {
+                **state,
+                "brief_replay": True,
+                "metrics": metrics.model_dump(mode="json"),
+            },
+            IntakeRunner.config(str(uuid4())),
+        )
+    return completed_brief(cast(IntakeState, result)), result.get("writer_calls", [])
 
 
 @contextmanager
@@ -157,15 +204,22 @@ def register_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
         if command == "resume":
             parser.add_argument("--question-id", required=True)
             parser.add_argument("--answer", required=True)
+            parser.add_argument("--live", action="store_true", help="continue a live brief run")
+            parser.add_argument("--output-dir", type=Path, default=Path("runs/briefs"))
     search = subparsers.add_parser("search", help="search a validated plan using live providers")
     search.add_argument("thread_id")
-    search.add_argument("--live", action="store_true", required=True)
-    search.add_argument("--http-budget", type=int, choices=range(1, 17), default=16)
-    search.add_argument("--pages-per-round", type=int, choices=range(1, 7), default=1)
-    search.add_argument("--page-budget", type=int, choices=range(1, 13), default=12)
-    search.add_argument("--retries", type=int, choices=range(3), default=2)
-    search.add_argument("--analysis-concurrency", type=int, choices=(1, 2), default=1)
-    search.add_argument("--analysis-budget", type=int, choices=range(1, 25), default=24)
+    run = subparsers.add_parser("run", help="run live intake through the validated market brief")
+    run.add_argument("request")
+    run.add_argument("--output-dir", type=Path, default=Path("runs/briefs"))
+    run.add_argument("--writer-budget", type=int, choices=range(3), default=2)
+    for parser in (search, run):
+        parser.add_argument("--live", action="store_true", required=True)
+        parser.add_argument("--http-budget", type=int, choices=range(1, 17), default=16)
+        parser.add_argument("--pages-per-round", type=int, choices=range(1, 7), default=1)
+        parser.add_argument("--page-budget", type=int, choices=range(1, 13), default=12)
+        parser.add_argument("--retries", type=int, choices=range(3), default=2)
+        parser.add_argument("--analysis-concurrency", type=int, choices=(1, 2), default=1)
+        parser.add_argument("--analysis-budget", type=int, choices=range(1, 25), default=24)
 
 
 @contextmanager
@@ -200,6 +254,45 @@ def live_search(
         )
 
 
+def live_writer(budget: int) -> Writer:
+    if not budget:
+        return Writer(live=True)
+    try:
+        return Writer(configured_writer(*gemini_credentials(), budget), budget, live=True)
+    except Exception:
+        return Writer(budget=budget, live=True)
+
+
+def workflow_policy(args: argparse.Namespace) -> LiveWorkflow:
+    return {
+        "http_budget": args.http_budget,
+        "pages_per_round": args.pages_per_round,
+        "page_budget": args.page_budget,
+        "retries": args.retries,
+        "analysis_concurrency": args.analysis_concurrency,
+        "analysis_budget": args.analysis_budget,
+        "writer_budget": args.writer_budget,
+    }
+
+
+@contextmanager
+def workflow_runner(
+    model: IntakeModel, saver: BaseCheckpointSaver[str], policy: LiveWorkflow
+) -> Iterator[IntakeRunner]:
+    limits = SearchLimits(
+        pages_per_round=policy["pages_per_round"],
+        pages_total=policy["page_budget"],
+        http_attempts=policy["http_budget"],
+        retries=policy["retries"],
+    )
+    with live_search(
+        limits,
+        AnalysisLimits(concurrency=policy["analysis_concurrency"]),
+        policy["analysis_budget"],
+    ) as providers:
+        yield IntakeRunner(model, saver, providers, live_writer(policy["writer_budget"]))
+
+
 def run_command(args: argparse.Namespace) -> int:
     db = Path(os.environ.get("SCOUT_CHECKPOINT", "runs/intake.sqlite"))
     provider: IntakeModel | None = None
@@ -216,10 +309,26 @@ def run_command(args: argparse.Namespace) -> int:
         db.parent.mkdir(parents=True, exist_ok=True)
         with SqliteSaver.from_conn_string(str(db)) as saver:
             runner = IntakeRunner(invoke, saver)
-            thread_id = args.thread_id if args.command != "start" else runner.start(args.request)
+            if args.command == "run":
+                policy = workflow_policy(args)
+                with workflow_runner(invoke, saver, policy) as live:
+                    thread_id = live.start(args.request, workflow=policy)
+            elif args.command == "start":
+                thread_id = runner.start(args.request)
+            else:
+                thread_id = args.thread_id
             if args.command == "resume":
                 with resume_lock(db):
-                    runner.resume(thread_id, args.question_id, args.answer)
+                    snapshot = runner.inspect(thread_id)
+                    if saved_policy := snapshot.values.get("live_workflow"):
+                        if not args.live:
+                            raise IntakeError("Resume a live brief workflow with --live")
+                        if snapshot.next != ("await_answer",):
+                            raise IntakeError("This run has no pending clarification")
+                        with workflow_runner(invoke, saver, saved_policy) as live:
+                            live.resume(thread_id, args.question_id, args.answer)
+                    else:
+                        runner.resume(thread_id, args.question_id, args.answer)
             if args.command == "search":
                 with resume_lock(db):
                     snapshot = runner.inspect(thread_id)
@@ -243,13 +352,28 @@ def run_command(args: argparse.Namespace) -> int:
                         ) as providers:
                             IntakeRunner(invoke, saver, providers).search(thread_id)
             state = runner.inspect(thread_id).values
-            status = "searched" if state.get("summary") else state["status"]
+            status = (
+                "brief ready"
+                if state.get("brief")
+                else "unavailable"
+                if state.get("brief_error")
+                else "searched"
+                if state.get("summary")
+                else state["status"]
+            )
             print(f"Thread: {thread_id}\nStatus: {status}")
             print(f"Trace: {' -> '.join(state.get('trace', []))}")
             if pending := state.get("pending"):
                 print(f"Question ID: {pending['question_id']}")
                 for question in pending["questions"]:
                     print(f"- {question}")
+            if args.command in {"run", "resume"} and state.get("live_workflow"):
+                if state.get("brief"):
+                    directory = export_brief(runner.brief(thread_id), args.output_dir, thread_id)
+                    print(f"Brief files: {directory}")
+                    return 0
+                if error := state.get("brief_error"):
+                    raise IntakeError(error)
             if args.command in {"search", "summary"} or (
                 args.command == "inspect" and state.get("summary")
             ):
@@ -268,7 +392,7 @@ def run_command(args: argparse.Namespace) -> int:
             if issue := state.get("issue"):
                 print(issue)
             return 2 if state["status"] in {"failed", "unresolved"} else 0
-    except (IntakeError, SettingsError, OSError, sqlite3.Error) as error:
+    except (IntakeError, SettingsError, OSError, sqlite3.Error, ValueError) as error:
         message = (
             str(error)
             if isinstance(error, (IntakeError, SettingsError))

@@ -128,11 +128,57 @@ uv run scout analyse --synthetic 201 --output runs/analysis-smoke.sqlite
 uv run scout evidence "<analysis-thread-id>" --db runs/analysis-smoke.sqlite --id synthetic:0200
 ```
 
+## Market brief
+
+Use the live workflow to go from a hiring request to a validated JSON and Markdown brief.
+If Scout asks a question, copy the thread and question IDs from its output. The resume
+command requires live opt-in and reuses the original provider budgets stored on the thread.
+
+```powershell
+uv run scout run "Data Analyst in Bangalore" --live --http-budget 3 --analysis-budget 9 --writer-budget 2
+uv run scout run "Hire an engineer in Texas" --live --http-budget 3 --analysis-budget 9 --writer-budget 2
+uv run scout resume "<thread-id>" --question-id "<question-id>" --answer "Software Engineer in Austin, on-site" --live
+```
+
+Both commands write `brief.json` and `brief.md` together under
+`runs/briefs/<thread-id>/`. Use `--output-dir` to choose another parent directory.
+`start`, `plan`, and `search` retain their individual entry points. Export a completed
+brief again or generate one deterministically from a completed search or analysis
+checkpoint with the read-only `brief` command. It uses no credentials or provider calls.
+
+```powershell
+uv run --offline scout brief "<thread-id>" --db runs/intake.sqlite --output-dir runs/briefs
+uv run --offline scout analyse --synthetic 12 --output runs/brief-demo.sqlite
+uv run --offline scout brief "<analysis-thread-id>" --db runs/brief-demo.sqlite
+```
+
+Both UTF-8 files come from one validated `MarketBrief`. The Markdown presents the client
+summary, evidence-backed hiring recommendations, and outlook. The versioned JSON includes
+the facts, explicit numerators and denominators, confidence explanations, ordered
+clarifications, query and page history, salary exclusions and deduplicated evidence sets.
+Look up a Markdown reference in the JSON, then pass a posting ID to `scout evidence` on
+the source checkpoint for the validated source span. Keep real-market exports private.
+
+Gemini selects summary emphasis and recommendation templates from a small catalogue of
+verified facts. It receives no posting corpus, evidence ID arrays or raw provider data.
+One targeted repair is available within the writer budget. An invalid selection, writer
+outage or zero writer budget uses grounded templates and records the reason. An empty
+successful search and a search with zero verified relevant ads each produce a qualified
+brief. A partial search or analysis retains its usable evidence and shows the coverage
+limits. A complete provider or analysis failure returns an error without a brief.
+
+An observed salary band requires at least five strictly comparable disclosures.
+Contextual compensation may use qualified currency inference and stays separate.
+Snippets can omit skills. The outlook uses observed demand pressure and measures
+neither candidate supply nor time-to-hire.
+
 ## Graph
 
 The generated Mermaid diagram uses dashed edges for routing decisions. Each Send from
 `prepare_analysis` launches an `analyse_batch` worker. The keyed reducer collects
 their writes before `validate_analysis` checks cumulative coverage.
+For a brief-enabled run, `generate_brief` selects the narrative and `validate_brief`
+commits the validated result to the thread. Offline replay uses the same graph nodes.
 
 ```mermaid
 ---
@@ -148,6 +194,9 @@ graph TD;
 	merge_answer(merge_answer)
 	prepare_plan(prepare_plan)
 	unresolved(unresolved)
+	compute_metrics(compute_metrics)
+	generate_brief(generate_brief)
+	validate_brief(validate_brief)
 	prepare_search(prepare_search)
 	choose_tool(choose_tool)
 	fetch_page(fetch_page)
@@ -156,11 +205,11 @@ graph TD;
 	next_page(next_page)
 	broaden(broaden)
 	summarize_search(summarize_search)
-	compute_metrics(compute_metrics)
 	prepare_analysis(prepare_analysis)
 	analyse_batch(analyse_batch)
 	validate_analysis(validate_analysis)
 	__end__([<p>__end__</p>]):::last
+	__start__ -.-> generate_brief;
 	__start__ -.-> intake;
 	__start__ -.-> prepare_analysis;
 	__start__ -.-> prepare_search;
@@ -169,12 +218,16 @@ graph TD;
 	broaden --> choose_tool;
 	choose_tool -.-> fetch_page;
 	choose_tool -.-> summarize_search;
+	compute_metrics -.-> __end__;
+	compute_metrics -.-> generate_brief;
 	deduplicate --> prepare_analysis;
 	evaluate_relevance -.-> broaden;
 	evaluate_relevance -.-> next_page;
 	evaluate_relevance -.-> summarize_search;
 	fetch_page -.-> deduplicate;
 	fetch_page -.-> summarize_search;
+	generate_brief -.-> __end__;
+	generate_brief -.-> validate_brief;
 	intake -.-> __end__;
 	intake -.-> prepare_plan;
 	intake -.-> prepare_questions;
@@ -184,16 +237,17 @@ graph TD;
 	next_page --> fetch_page;
 	prepare_analysis -.-> analyse_batch;
 	prepare_analysis -.-> validate_analysis;
+	prepare_plan -.-> __end__;
+	prepare_plan -.-> prepare_search;
 	prepare_questions --> await_answer;
 	prepare_search -.-> choose_tool;
 	prepare_search -.-> summarize_search;
-	validate_analysis -.-> __end__;
-	validate_analysis -.-> evaluate_relevance;
-	prepare_plan --> __end__;
 	summarize_search --> compute_metrics;
+	validate_analysis -.-> __end__;
 	validate_analysis -.-> compute_metrics;
-	compute_metrics --> __end__;
+	validate_analysis -.-> evaluate_relevance;
 	unresolved --> __end__;
+	validate_brief --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc
