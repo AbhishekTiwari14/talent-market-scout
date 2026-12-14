@@ -196,6 +196,7 @@ def configured_writer(
     budget: int,
     *,
     transport: httpx.BaseTransport | httpx2.BaseTransport | None = None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> StructuredGemini:
     return StructuredGemini(
         model_id,
@@ -204,4 +205,5 @@ def configured_writer(
         NarrativePlan.model_json_schema(),
         writer_diagnostics=True,
         transport=transport,
+        on_dispatch=on_dispatch,
     )

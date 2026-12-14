@@ -1,6 +1,7 @@
 """Conversation and report workspace. Launch with streamlit run src/scout/app.py."""
 
 from base64 import b64encode
+from collections.abc import Callable
 from pathlib import Path
 
 import streamlit as st
@@ -11,6 +12,7 @@ from scout.brief import clean
 from scout.brief_export import markdown_text
 from scout.demo import EXAMPLES
 from scout.graph import LiveWorkflow
+from scout.public_live import PublicLiveConfig, PublicLiveLedger, public_live_config
 
 UI = Path(__file__).with_name("ui")
 PROMPTS = (
@@ -94,12 +96,34 @@ def _clear_warning() -> None:
     st.session_state.analysis.message = ""
 
 
+def _switch_to_demo() -> None:
+    st.session_state.analysis = st.session_state.analysis.fresh(mode=DEMO)
+
+
+def _public_live_available(
+    config: PublicLiveConfig | None, ledger: PublicLiveLedger | None
+) -> bool:
+    if config is None or ledger is None or not config.active():
+        return False
+    try:
+        return all(ledger.remaining(config))
+    except Exception:
+        return False
+
+
 def _fill(key: str, value: str) -> None:
     _clear_warning()
     st.session_state[key] = value
 
 
-def _landing(session: AnalysisSession, policy: LiveWorkflow) -> None:
+def _landing(
+    session: AnalysisSession,
+    policy: LiveWorkflow,
+    *,
+    public_config: PublicLiveConfig | None = None,
+    public_ledger: PublicLiveLedger | None = None,
+    load_public_config: Callable[[], PublicLiveConfig | None] | None = None,
+) -> None:
     progress = st.empty()
     with st.container(key="welcome"):
         st.html('<div class="scout-orbit" aria-hidden="true"></div>')
@@ -108,9 +132,7 @@ def _landing(session: AnalysisSession, policy: LiveWorkflow) -> None:
     request_key = f"request-{session.form_id}"
     with st.container(key="composer"):
         request = st.chat_input("Describe the role and location…", key=request_key, max_chars=4000)
-        if session.public:
-            mode = DEMO
-        else:
+        if not session.public or _public_live_available(public_config, public_ledger):
             mode = st.radio(
                 "Data mode",
                 (DEMO, LIVE),
@@ -121,6 +143,21 @@ def _landing(session: AnalysisSession, policy: LiveWorkflow) -> None:
                 label_visibility="collapsed",
                 format_func=lambda x: "Demo" if x == DEMO else "Live",
             )
+        else:
+            mode = DEMO
+    if session.public:
+        if not _public_live_available(public_config, public_ledger):
+            st.caption("Live research is temporarily unavailable. Demo remains ready to explore.")
+            mode = DEMO
+        elif mode == LIVE:
+            st.caption("Research current job postings")
+            st.caption(
+                "Live requests use external AI and job-search providers. "
+                "Include job requirements only; "
+                "leave out personal or confidential information."
+            )
+        else:
+            st.caption("Explore sample data without API calls")
     if session.message:
         st.warning(session.message)
     if mode == LIVE and not session.public:
@@ -159,7 +196,17 @@ def _landing(session: AnalysisSession, policy: LiveWorkflow) -> None:
             )
     if request is not None:
         with progress.container(), st.spinner("Researching your hiring request…", show_time=True):
-            session.begin(request, mode, policy)
+            if session.public:
+                session.begin(
+                    request,
+                    mode,
+                    policy,
+                    hosted_config=public_config,
+                    ledger=public_ledger,
+                    load_hosted_config=load_public_config,
+                )
+            else:
+                session.begin(request, mode, policy)
         st.rerun()
 
 
@@ -179,7 +226,13 @@ def _thread(session: AnalysisSession) -> None:
         _message(record["answer"], turn)
 
 
-def _clarify(session: AnalysisSession) -> None:
+def _clarify(
+    session: AnalysisSession,
+    *,
+    public_config: PublicLiveConfig | None = None,
+    public_ledger: PublicLiveLedger | None = None,
+    load_public_config: Callable[[], PublicLiveConfig | None] | None = None,
+) -> None:
     assert session.pending is not None
     question_id = session.pending["question_id"]
     key = f"answer-{session.form_id}-{session.clarification_round}"
@@ -196,9 +249,25 @@ def _clarify(session: AnalysisSession) -> None:
         answer = st.chat_input("Reply to Scout…", key=key, max_chars=2000)
     if session.message:
         st.warning(session.message)
+    if (
+        session.public
+        and session.mode == LIVE
+        and not _public_live_available(public_config, public_ledger)
+    ):
+        st.button(
+            "Switch to Demo",
+            on_click=_switch_to_demo,
+            icon=":material/science:",
+        )
     if answer is not None:
         with st.spinner("Continuing the analysis…", show_time=True):
-            session.answer(question_id, answer)
+            session.answer(
+                question_id,
+                answer,
+                hosted_config=public_config,
+                ledger=public_ledger,
+                load_hosted_config=load_public_config,
+            )
         st.rerun()
 
 
@@ -209,29 +278,61 @@ def main(*, public: bool = False) -> None:
         data = b64encode((UI / f"{asset}.svg").read_bytes()).decode("ascii")
         style = style.replace(f"{asset}.svg", f"data:image/svg+xml;base64,{data}")
     st.html(f"<style>{style}</style>")
+
+    def load_public_config() -> PublicLiveConfig | None:
+        try:
+            secrets = dict(st.secrets)
+        except Exception:
+            secrets = {}
+        return public_live_config(secrets)
+
+    public_config = load_public_config() if public else None
+    public_ledger = None
+    if public and public_config is not None:
+        try:
+            public_ledger = PublicLiveLedger()
+        except Exception:
+            public_config = None
     if "analysis" not in st.session_state:
-        st.session_state.analysis = AnalysisSession(public=public)
+        st.session_state.analysis = AnalysisSession(
+            public=public,
+            mode=LIVE if _public_live_available(public_config, public_ledger) else DEMO,
+        )
     session: AnalysisSession = st.session_state.analysis
     if public:
-        # The entrypoint selects this mode for every session, including pre-existing state.
         session.public = True
         if session.storage is None:
             session.__post_init__()
-        session.mode = DEMO
+        if session.phase == Phase.IDLE and "mode-" + session.form_id not in st.session_state:
+            session.mode = LIVE if _public_live_available(public_config, public_ledger) else DEMO
+        if not _public_live_available(public_config, public_ledger):
+            if session.phase == Phase.IDLE:
+                session.mode = DEMO
     policy = _header(session)
     if session.phase == Phase.IDLE:
         with st.container(key="home"):
-            _landing(session, policy)
+            _landing(
+                session,
+                policy,
+                public_config=public_config,
+                public_ledger=public_ledger,
+                load_public_config=load_public_config,
+            )
         return
     with st.container(key="conversation"):
         with st.container(key="mode"):
             if session.mode == DEMO:
                 st.info("Synthetic demo · Fictional postings and employers")
             else:
-                st.caption("Live market research")
+                st.caption("Live market research · bounded public sample · current job postings")
         _thread(session)
         if session.phase == Phase.WAITING:
-            _clarify(session)
+            _clarify(
+                session,
+                public_config=public_config,
+                public_ledger=public_ledger,
+                load_public_config=load_public_config,
+            )
         elif session.brief:
             show_brief(session, session.brief)
         elif session.phase == Phase.PROCESSING:
@@ -243,6 +344,12 @@ def main(*, public: bool = False) -> None:
                 else "Brief unavailable"
             )
             st.text(clean(session.message))
+            if session.public and session.mode == LIVE:
+                st.button(
+                    "Switch to Demo",
+                    on_click=_switch_to_demo,
+                    icon=":material/science:",
+                )
             if session.phase == Phase.UNRESOLVED and session.mode == DEMO:
                 st.caption("Restart with Engineer, Texas and clarify the scope.")
         show_run_details(session)

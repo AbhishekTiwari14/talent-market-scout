@@ -187,7 +187,12 @@ def show_brief(session: AnalysisSession, brief: MarketBrief) -> None:
     date = period.as_of.strftime("%Y-%m-%d UTC") if period.as_of else "Reference date unavailable"
     windows = period.executed_windows or (period.requested_days,)
     window = " / ".join(str(days) for days in windows) + " days"
-    json_data, markdown = brief_documents(brief)
+    research_mode = (
+        "Synthetic demonstration"
+        if brief.source.name == "Synthetic fixture"
+        else "Live provider results"
+    )
+    json_data, markdown = brief_documents(brief, research_mode=research_mode)
     stem = re.sub(r"[^a-z0-9]+", "-", f"{brief.role}-{location}".lower()).strip("-")[:70]
     prefix = "synthetic-" if brief.source.name == "Synthetic fixture" else ""
     stem = f"{prefix}market-brief-{stem}"
@@ -283,7 +288,7 @@ def show_brief(session: AnalysisSession, brief: MarketBrief) -> None:
                 st.markdown(":material/trending_up:  Hiring outlook")
                 outlook = brief.outlook
                 placeholder = (
-                    " · Insufficient-evidence placeholder"
+                    " · Limited evidence"
                     if outlook.reason.startswith("Insufficient evidence")
                     else ""
                 )

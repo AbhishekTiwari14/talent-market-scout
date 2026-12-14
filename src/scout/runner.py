@@ -36,6 +36,7 @@ from scout.graph import IntakeState, LiveWorkflow, build_graph
 from scout.intake import Clarification, IntakeError, IntakeModel, configured_intake
 from scout.metrics import MarketMetrics, inspect_metrics
 from scout.probe import gemini, measured
+from scout.public_live import PublicLiveDenied, PublicRunMeter
 from scout.search import SearchDependencies, SearchLimits
 from scout.settings import Settings, SettingsError, model_names, runtime_values
 from scout.writer import OFFLINE_WRITER, Writer, configured_writer
@@ -71,11 +72,17 @@ class IntakeRunner:
         config["max_concurrency"] = self._search_concurrency
         return config
 
-    def start(self, request: str, *, workflow: LiveWorkflow | None = None) -> str:
+    def start(
+        self,
+        request: str,
+        *,
+        workflow: LiveWorkflow | None = None,
+        thread_id: str | None = None,
+    ) -> str:
         request = request.strip()
         if not request or len(request) > 4000:
             raise IntakeError("Enter a hiring request between 1 and 4000 characters")
-        thread_id = str(uuid4())
+        thread_id = str(uuid4()) if thread_id is None else str(UUID(thread_id))
         initial: IntakeState = {
             "request": request,
             "as_of": self._clock().isoformat(),
@@ -245,22 +252,42 @@ def register_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
 
 @contextmanager
 def live_search(
-    limits: SearchLimits, analysis_limits: AnalysisLimits, analysis_budget: int
+    limits: SearchLimits,
+    analysis_limits: AnalysisLimits,
+    analysis_budget: int,
+    *,
+    settings: Settings | None = None,
+    meter: PublicRunMeter | None = None,
 ) -> Iterator[SearchDependencies]:
-    settings = Settings.from_env()
+    settings = settings or Settings.from_env()
     try:
         model = gemini(settings)
         analysis_model = GeminiAnalysis(
-            settings.analysis_model, settings.google_api_key, analysis_budget
+            settings.analysis_model,
+            settings.google_api_key,
+            analysis_budget,
+            on_dispatch=meter.analysis_dispatch if meter else None,
         )
     except Exception:
         raise IntakeError("Could not initialize the configured Gemini model") from None
 
     def select(tool: BaseTool, prompt: str) -> AIMessage:
+        if meter is not None:
+            try:
+                meter.reserve_gemini()
+            except PublicLiveDenied:
+                raise ProbeError("Hosted Live usage is unavailable") from None
         message = measured("search tool selection", lambda: model.bind_tools([tool]).invoke(prompt))
         if not isinstance(message, AIMessage):
             raise ProbeError("Gemini returned an invalid message")
         return message
+
+    def reserve_adzuna() -> None:
+        if meter is not None:
+            try:
+                meter.reserve_adzuna()
+            except PublicLiveDenied:
+                raise ProbeError("Hosted Live usage is unavailable") from None
 
     with httpx.Client(
         timeout=15,
@@ -268,7 +295,7 @@ def live_search(
         trust_env=False,
     ) as client:
         yield SearchDependencies(
-            Adzuna(client, settings.adzuna_app_id, settings.adzuna_app_key, lambda: None),
+            Adzuna(client, settings.adzuna_app_id, settings.adzuna_app_key, reserve_adzuna),
             select,
             AnalysisDependencies(analysis_model, analysis_limits),
             limits,
@@ -276,11 +303,29 @@ def live_search(
         )
 
 
-def live_writer(budget: int) -> Writer:
+def live_writer(
+    budget: int,
+    *,
+    settings: Settings | None = None,
+    meter: PublicRunMeter | None = None,
+) -> Writer:
     if not budget:
         return Writer(live=True)
     try:
-        return Writer(configured_writer(*gemini_credentials(), budget), budget, live=True)
+        credentials = (
+            (settings.scout_model, settings.google_api_key)
+            if settings is not None
+            else gemini_credentials()
+        )
+        return Writer(
+            configured_writer(
+                *credentials,
+                budget,
+                on_dispatch=meter.analysis_dispatch if meter else None,
+            ),
+            budget,
+            live=True,
+        )
     except Exception:
         return Writer(budget=budget, live=True)
 
@@ -299,7 +344,12 @@ def workflow_policy(args: argparse.Namespace) -> LiveWorkflow:
 
 @contextmanager
 def workflow_runner(
-    model: IntakeModel, saver: BaseCheckpointSaver[str], policy: LiveWorkflow
+    model: IntakeModel,
+    saver: BaseCheckpointSaver[str],
+    policy: LiveWorkflow,
+    *,
+    settings: Settings | None = None,
+    meter: PublicRunMeter | None = None,
 ) -> Iterator[IntakeRunner]:
     limits = SearchLimits(
         pages_per_round=policy["pages_per_round"],
@@ -307,12 +357,29 @@ def workflow_runner(
         http_attempts=policy["http_budget"],
         retries=policy["retries"],
     )
-    with live_search(
-        limits,
-        AnalysisLimits(concurrency=policy["analysis_concurrency"]),
-        policy["analysis_budget"],
-    ) as providers:
-        yield IntakeRunner(model, saver, providers, live_writer(policy["writer_budget"]))
+    analysis_limits = AnalysisLimits(concurrency=policy["analysis_concurrency"])
+    if settings is None and meter is None:
+        provider_context = live_search(limits, analysis_limits, policy["analysis_budget"])
+    else:
+        provider_context = live_search(
+            limits,
+            analysis_limits,
+            policy["analysis_budget"],
+            settings=settings,
+            meter=meter,
+        )
+    writer = (
+        live_writer(policy["writer_budget"])
+        if settings is None and meter is None
+        else live_writer(policy["writer_budget"], settings=settings, meter=meter)
+    )
+    with provider_context as providers:
+        yield IntakeRunner(
+            model,
+            saver,
+            providers,
+            writer,
+        )
 
 
 def run_command(args: argparse.Namespace) -> int:

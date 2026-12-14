@@ -41,7 +41,7 @@ def markdown_text(value: str) -> str:
     return escaped
 
 
-def render_markdown(brief: MarketBrief) -> str:
+def render_markdown(brief: MarketBrief, *, research_mode: str | None = None) -> str:
     facts = {item.id: item for item in brief.insights}
     refs: dict[str, str] = {}
 
@@ -122,6 +122,8 @@ def render_markdown(brief: MarketBrief) -> str:
         f"{' placeholder' if placeholder else ''}{outlook_refs}. {explanation}",
         "Candidate supply and time-to-hire are unmeasured.",
     ]
+    if research_mode:
+        lines[2:2] = [f"**Research mode · {markdown_text(research_mode)}**", ""]
 
     if counts.relevant:
         lines.extend(
@@ -275,11 +277,11 @@ def render_markdown(brief: MarketBrief) -> str:
     return "\n".join(lines)
 
 
-def brief_documents(brief: MarketBrief) -> tuple[str, str]:
+def brief_documents(brief: MarketBrief, *, research_mode: str | None = None) -> tuple[str, str]:
     """Return the same validated JSON and Markdown for disk and UI downloads."""
     data = brief.model_dump_json(indent=2) + "\n"
     verified = MarketBrief.model_validate_json(data)
-    return data, render_markdown(verified)
+    return data, render_markdown(verified, research_mode=research_mode)
 
 
 def export_brief(brief: MarketBrief, root: Path, thread_id: str) -> Path:

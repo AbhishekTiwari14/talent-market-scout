@@ -278,6 +278,7 @@ class StructuredGemini:
         transport: httpx.BaseTransport | httpx2.BaseTransport | None = None,
         pace: RequestWindow | None = None,
         extraction_budget: int | None = None,
+        on_dispatch: Callable[[], None] | None = None,
         pause: Callable[[float], None] = sleep,
         jitter: Callable[[], float] = random,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -292,6 +293,7 @@ class StructuredGemini:
         self._pause = pause
         self._jitter = jitter
         self._now = now
+        self._on_dispatch = on_dispatch or (lambda: None)
 
         def reserve(request: httpx.Request | httpx2.Request) -> None:
             if self._recovery is not None:
@@ -303,6 +305,7 @@ class StructuredGemini:
                 self.requests += 1
             if pace is not None:
                 pace.reserve()
+            self._on_dispatch()
 
         def status(response: httpx.Response | httpx2.Response) -> None:
             self.http_status = response.status_code
@@ -321,6 +324,7 @@ class StructuredGemini:
         if self._recovery is not None:
 
             def dispatched() -> None:
+                self._on_dispatch()
                 with lock:
                     self.requests += 1
 
@@ -412,6 +416,7 @@ class GeminiAnalysis(StructuredGemini):
         pause: Callable[[float], None] = sleep,
         jitter: Callable[[], float] = random,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        on_dispatch: Callable[[], None] | None = None,
     ) -> None:
         # Keep valid rows when another row fails local validation.
         pace = FLASH_38_WINDOW if model_id.removeprefix("models/") == FLASH_38 else None
@@ -426,4 +431,5 @@ class GeminiAnalysis(StructuredGemini):
             pause=pause,
             jitter=jitter,
             now=now,
+            on_dispatch=on_dispatch,
         )

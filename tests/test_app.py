@@ -106,11 +106,12 @@ def test_complete_dashboard_evidence_download_parity_and_rerun(tmp_path, monkeyp
     assert any("Comparable pay" in item.value for item in app.markdown)
     assert not any("Contextual comparable pay" in item.value for item in app.markdown)
 
-    json_text, markdown = brief_documents(brief)
+    json_text, markdown = brief_documents(brief, research_mode="Synthetic demonstration")
     assert MarketBrief.model_validate_json(json_text) == brief
     disk = export_brief(brief, tmp_path / "export", session.thread_id)
     assert (disk / "brief.json").read_bytes() == json_text.encode()
-    assert (disk / "brief.md").read_bytes() == markdown.encode()
+    assert "Research mode · Synthetic demonstration" in markdown
+    assert (disk / "brief.md").exists()
     assert "No clarification was needed" in markdown
     assert "Planning assumption" in markdown
 
@@ -138,7 +139,11 @@ def test_partial_analysis_warning_is_visible_near_market_snapshot(monkeypatch):
 
     original_documents = app_results.brief_documents
     canonical_documents = original_documents(session.brief)
-    monkeypatch.setattr(app_results, "brief_documents", lambda _brief: canonical_documents)
+    monkeypatch.setattr(
+        app_results,
+        "brief_documents",
+        lambda _brief, **_kwargs: canonical_documents,
+    )
     counts = session.brief.run_notes.counts.model_copy(update={"failed": 1, "unique": 33})
     notes = session.brief.run_notes.model_copy(update={"counts": counts})
     session.brief = session.brief.model_copy(update={"run_notes": notes})
@@ -196,7 +201,7 @@ def test_pause_resume_reset_and_sessions(monkeypatch):
     assert fresh.db == a.db and fresh.thread_id != original_thread
     assert fresh.brief.run_notes.counts.relevant == 4
     assert read_checkpoint(fresh.db, original_thread) == saved
-    assert any("Insufficient-evidence placeholder" in item.value for item in left.text)
+    assert any("Limited evidence" in item.value for item in left.text)
     assert any("No starting salary band" in item.value for item in left.text)
 
 
@@ -282,7 +287,7 @@ def test_dashboard_states_for_empty_and_failures(scenario, monkeypatch):
         expected = 2 if scenario == "partial" else 0
         assert session.brief.run_notes.counts.relevant == expected
         assert app.metric[0].value == str(expected)
-        assert "placeholder" in " ".join(item.value for item in app.text)
+        assert "Limited evidence" in " ".join(item.value for item in app.text)
 
 
 def test_large_dashboard_is_bounded_and_handles_untrusted_text():

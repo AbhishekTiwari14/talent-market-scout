@@ -410,7 +410,12 @@ Do not guess a missing discipline or city. Never initiate a search.
 """
 
 
-def configured_intake(model_id: str, api_key: str) -> IntakeModel:
+def configured_intake(
+    model_id: str,
+    api_key: str,
+    *,
+    before_call: Callable[[], None] | None = None,
+) -> IntakeModel:
     model = gemini_model(model_id, api_key).with_structured_output(
         Intent,
         method="json_schema",
@@ -418,6 +423,8 @@ def configured_intake(model_id: str, api_key: str) -> IntakeModel:
     )
 
     def invoke(prompt: str) -> object:
+        if before_call is not None:
+            before_call()
         started = perf_counter()
         try:
             with tracing_context(enabled=False):
