@@ -2,7 +2,7 @@
 
 Scout turns a hiring request into a source-backed market brief. It searches a bounded page of job ads, checks evidence by posting, and exports validated JSON and Markdown. The [Bangalore brief](samples/clear/brief.md) found 46 matching ads and no verified pay disclosures. The [Manchester brief](samples/ambiguous/brief.md) reports four comparable annual pay observations, a £78,750 median, and no recommended starting band. See the [sample guide](samples/README.md) and the [one-page architecture write-up and full graph](docs/architecture.md#compiled-graph).
 
-## Try the synthetic demo
+## Run the public synthetic demo locally
 
 The demo runs the same graph with fictional ads and employers. It makes no provider requests and needs no keys. Historical samples are real Adzuna research; demo results are fictional and are labeled in the app.
 
@@ -14,12 +14,27 @@ The demo runs the same graph with fictional ads and employers. It makes no provi
    cd talent-market-scout
    uv python install 3.12
    uv sync --locked
-   uv run streamlit run src/scout/app.py
+   uv run streamlit run src/streamlit_app.py
    ```
 
-3. Keep **Synthetic demo** selected. Choose **Engineer · Texas**. Scout asks for the engineering discipline and geographic scope. For the Austin example, answer **Software engineering, Austin**. Scout resumes the same thread and shows the evidence explorer, the search and analysis trace, and both JSON and Markdown downloads. The other examples cover Data Analyst in Bangalore and a sparse senior backend market in Bengaluru.
+3. Choose an example to start. **Engineer · Texas** asks for the engineering discipline and geographic scope; answer **Software engineering, Austin** to resume the same thread. The other examples cover Data Analyst in Bangalore and a sparse senior backend market in Bengaluru. Each journey includes evidence, charts and JSON/Markdown downloads. Other free-text requests receive guidance and are not researched.
 
-The demo and examples use fixed synthetic inputs. They do not predict what a live search will return. Each synthetic market runs with three mocked HTTP calls, up to three pages, and no retries; the mock transport does not use provider quota.
+The public entrypoint is synthetic-only. It never reads local `.env` credentials or calls Gemini or Adzuna, even if placeholder credentials are present. The examples use fixed synthetic inputs and do not predict what a live search will return. Their mock transport makes no network requests. Bangalore and Manchester links in the app open separate historical real-world briefs; those completed reports are not interactive examples.
+
+## Run the normal local application
+
+The normal local entrypoint preserves both Synthetic demo and Live providers:
+
+```powershell
+uv sync --locked
+uv run streamlit run src/scout/app.py --server.address=127.0.0.1
+```
+
+It starts in Synthetic demo. Select Live only when you intend to make provider requests and have configured local credentials as described below. The loopback binding keeps this credential-enabled launch available only on the local machine. The CLI also retains its explicit `--live` option.
+
+## Community Cloud
+
+Create a Community Cloud app from this repository and set **Main file path** to `src/streamlit_app.py`. Python 3.12 is selected by `.python-version`; Cloud installs dependencies from the committed `uv.lock`. No Streamlit Secrets are required. The deployment can use an empty Secrets configuration. The public entrypoint accepts the platform's server binding and keeps each visitor's SQLite checkpoint in a separate temporary directory; checkpoints are discarded when the session is released or the process restarts. Cloud filesystem persistence is not used. This repository documents deployment preparation only; it does not imply that a hosted app is deployed.
 
 ## Live mode
 
@@ -55,11 +70,11 @@ Gemini 3.8 Flash can be selected as the optional extraction override. Scout pace
 
 ## Graph
 
-The CLI and app use the same compiled LangGraph workflow. Its two main decisions are whether intake needs clarification and whether verified relevance evidence is sufficient to continue or broaden a search. The [full compiled graph](docs/architecture.md#compiled-graph) was rendered from the executable graph without contacting providers.
+The CLI, local app and public synthetic app use the same compiled LangGraph workflow. Its two main decisions are whether intake needs clarification and whether verified relevance evidence is sufficient to continue or broaden a search. The [full compiled graph](docs/architecture.md#compiled-graph) was rendered from the executable graph without contacting providers.
 
 The model proposes intake fields and search-tool arguments. Python verifies that they preserve the validated plan, geographic scope, dates and budgets before a provider call. Job ads are untrusted input. Extraction workers return evidence spans; deterministic checks validate those spans and posting IDs before Python computes counts, salary statistics and confidence. The writer may choose among verified fact IDs, but cannot supply figures. Export validation runs before JSON and Markdown are saved.
 
-Typed graph state owns the request, fixed UTC reference time, clarification history, search plan, budgets, query/page history, postings, analysis results and brief. LangGraph checkpoints it in local SQLite. The CLI uses `runs/intake.sqlite` by default; each Streamlit session gets a separate checkpoint under `runs/ui/`. Resume checks the pending question ID against the same thread while holding a local SQLite lock. Keep checkpoints private: they include requests and source snippets. The graph and checkpointers are local; the repository does not configure a hosted deployment.
+Typed graph state owns the request, fixed UTC reference time, clarification history, search plan, budgets, query/page history, postings, analysis results and brief. LangGraph checkpoints it in SQLite. The CLI uses `runs/intake.sqlite` by default; local Streamlit sessions get separate checkpoints under `runs/ui/`, while public sessions use isolated temporary storage. Resume checks the pending question ID against the same thread while holding a SQLite lock. Local checkpoints can include requests and source snippets and should remain private.
 
 ## Evidence, limits and confidence
 
