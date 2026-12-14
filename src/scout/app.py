@@ -6,7 +6,7 @@ from pathlib import Path
 import streamlit as st
 
 from scout.app_results import show_brief, show_run_details
-from scout.app_session import DEFAULT_POLICY, DEMO, LIVE, AnalysisSession, Mode, Phase, live_ready
+from scout.app_session import DEFAULT_POLICY, DEMO, LIVE, AnalysisSession, Phase, live_ready
 from scout.brief import clean
 from scout.brief_export import markdown_text
 from scout.demo import EXAMPLES
@@ -79,7 +79,7 @@ def _header(session: AnalysisSession) -> LiveWorkflow:
                         st.session_state.analysis = item
                         st.rerun()
                     st.caption(f"{item.mode} · {market.run_notes.counts.relevant} matching ads")
-        if session.phase == Phase.IDLE:
+        if session.phase == Phase.IDLE and not session.public:
             policy = _advanced(
                 session.form_id,
                 st.session_state.get(f"mode-{session.form_id}", session.mode) == LIVE,
@@ -108,19 +108,22 @@ def _landing(session: AnalysisSession, policy: LiveWorkflow) -> None:
     request_key = f"request-{session.form_id}"
     with st.container(key="composer"):
         request = st.chat_input("Describe the role and location…", key=request_key, max_chars=4000)
-        mode: Mode = st.radio(
-            "Data mode",
-            (DEMO, LIVE),
-            index=1 if session.mode == LIVE else 0,
-            horizontal=True,
-            key=f"mode-{session.form_id}",
-            on_change=_clear_warning,
-            label_visibility="collapsed",
-            format_func=lambda x: "Demo" if x == DEMO else "Live",
-        )
+        if session.public:
+            mode = DEMO
+        else:
+            mode = st.radio(
+                "Data mode",
+                (DEMO, LIVE),
+                index=1 if session.mode == LIVE else 0,
+                horizontal=True,
+                key=f"mode-{session.form_id}",
+                on_change=_clear_warning,
+                label_visibility="collapsed",
+                format_func=lambda x: "Demo" if x == DEMO else "Live",
+            )
     if session.message:
         st.warning(session.message)
-    if mode == LIVE:
+    if mode == LIVE and not session.public:
         if live_ready():
             st.warning(f"Send to use Gemini and up to {policy['http_budget']} Adzuna calls.")
         else:
@@ -139,7 +142,21 @@ def _landing(session: AnalysisSession, policy: LiveWorkflow) -> None:
                 )
     if mode == DEMO:
         with st.container(key="hint"):
-            st.info("Synthetic demo · No API keys or live requests")
+            st.info("Synthetic demo · Fictional postings and employers · No live research")
+    if session.public and session.phase == Phase.IDLE:
+        with st.container(key="historical-briefs"):
+            st.caption("Real-world historical results, separate from these synthetic examples:")
+            left, right = st.columns(2)
+            left.link_button(
+                "Bangalore historical brief",
+                "https://github.com/AbhishekTiwari14/talent-market-scout/blob/main/samples/clear/brief.md",
+                width="content",
+            )
+            right.link_button(
+                "Manchester historical brief",
+                "https://github.com/AbhishekTiwari14/talent-market-scout/blob/main/samples/ambiguous/brief.md",
+                width="content",
+            )
     if request is not None:
         with progress.container(), st.spinner("Researching your hiring request…", show_time=True):
             session.begin(request, mode, policy)
@@ -185,7 +202,7 @@ def _clarify(session: AnalysisSession) -> None:
         st.rerun()
 
 
-def main() -> None:
+def main(*, public: bool = False) -> None:
     st.set_page_config(page_title="Talent Market Scout", layout="wide")
     style = (UI / "scout.css").read_text(encoding="utf8")
     for asset in ("compass", "orbit", "waves"):
@@ -193,8 +210,14 @@ def main() -> None:
         style = style.replace(f"{asset}.svg", f"data:image/svg+xml;base64,{data}")
     st.html(f"<style>{style}</style>")
     if "analysis" not in st.session_state:
-        st.session_state.analysis = AnalysisSession()
+        st.session_state.analysis = AnalysisSession(public=public)
     session: AnalysisSession = st.session_state.analysis
+    if public:
+        # The entrypoint selects this mode for every session, including pre-existing state.
+        session.public = True
+        if session.storage is None:
+            session.__post_init__()
+        session.mode = DEMO
     policy = _header(session)
     if session.phase == Phase.IDLE:
         with st.container(key="home"):

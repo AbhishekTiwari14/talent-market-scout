@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import tempfile
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -105,10 +106,17 @@ class AnalysisSession:
     brief: MarketBrief | None = None
     details: RunDetails | None = None
     message: str = ""
+    public: bool = False
+    storage: tempfile.TemporaryDirectory[str] | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.public and self.storage is None:
+            self.storage = tempfile.TemporaryDirectory(prefix="talent-market-scout-")
+            self.db = Path(self.storage.name) / "session.sqlite"
 
     def fresh(self) -> AnalysisSession:
         """Clear the active context while keeping the session's historical checkpoints."""
-        return AnalysisSession(db=self.db, mode=self.mode)
+        return AnalysisSession(db=self.db, mode=self.mode, public=self.public, storage=self.storage)
 
     def begin(self, request: str, mode: Mode, policy: LiveWorkflow) -> None:
         if self.phase != Phase.IDLE:
@@ -118,8 +126,12 @@ class AnalysisSession:
         if not request or len(request) > 4000:
             self.message = "Enter a hiring request between 1 and 4,000 characters."
             return
+        mode = DEMO if self.public else mode
         if mode == DEMO and request not in EXAMPLES:
-            self.message = "Choose one of the three example requests for the synthetic demo."
+            self.message = (
+                "This interactive demo covers three fixed synthetic journeys. "
+                "Choose an example below; other requests are not researched."
+            )
             return
         if mode == LIVE and not live_ready():
             self.message = "Set the Adzuna and Gemini credentials before starting a live analysis."
@@ -152,6 +164,8 @@ class AnalysisSession:
         except ValidationError:
             self.message = "Enter an answer between 1 and 2,000 characters."
             return
+        if self.public:
+            self.mode = DEMO
         if self.mode == LIVE and not live_ready():
             self.message = "Restore the provider credentials to continue this analysis."
             return
@@ -162,7 +176,7 @@ class AnalysisSession:
     def _runner(
         self, saver: SqliteSaver, policy: LiveWorkflow
     ) -> AbstractContextManager[IntakeRunner]:
-        if self.mode == DEMO:
+        if self.public or self.mode == DEMO:
             return demo_runner(saver, self.request)
         model = None
 

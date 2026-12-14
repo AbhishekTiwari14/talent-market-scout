@@ -21,3 +21,4 @@ runs/
 *.sqlite3-*
 *.pdf
 *.log
+.streamlit/secrets.toml
