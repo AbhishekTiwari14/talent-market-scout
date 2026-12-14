@@ -369,3 +369,77 @@ def test_evidence_examples_reflect_the_selected_measure():
     assert sum("INR " in item.value and "per year" in item.value for item in app.text) >= 5
     app.selectbox[0].set_value("recency").run()
     assert sum("2026-01-" in item.value and "+00:00" in item.value for item in app.text) == 5
+
+
+def test_processing_phase_renders_accessible_conversational_research_card():
+    app = new_app()
+    app.session_state["analysis"] = AnalysisSession(
+        phase=Phase.PROCESSING,
+        mode=DEMO,
+        request=demo.COMPENSATION,
+    )
+    app.run()
+    assert not app.exception
+    assert any(item.value == "Researching your hiring request" for item in app.subheader)
+    assert any(demo.COMPENSATION in item.value for item in app.text)
+    assert any(
+        'role="status"' in item.value and 'aria-live="polite"' in item.value for item in app.html
+    )
+    assert not app.get("orbit")
+    assert not any("Who are you hiring for?" in item.value for item in app.header)
+
+
+def test_app_streams_real_progress_on_start_and_clarification_resume(monkeypatch):
+    captured: list[tuple[str, str]] = []
+    original_begin = AnalysisSession.begin
+    original_answer = AnalysisSession.answer
+
+    def spy_begin(self, request, mode, policy, **kwargs):
+        on_start = kwargs.get("on_start")
+        on_progress = kwargs.get("on_progress")
+        assert on_start is not None and on_progress is not None
+
+        def wrapped_start():
+            on_start()
+
+        def wrapped_progress(event):
+            captured.append((event.node, event.phase))
+            on_progress(event)
+
+        kwargs["on_start"] = wrapped_start
+        kwargs["on_progress"] = wrapped_progress
+        return original_begin(self, request, mode, policy, **kwargs)
+
+    def spy_answer(self, question_id, answer, **kwargs):
+        on_start = kwargs.get("on_start")
+        on_progress = kwargs.get("on_progress")
+        assert on_start is not None and on_progress is not None
+
+        def wrapped_start():
+            on_start()
+
+        def wrapped_progress(event):
+            captured.append((f"resume:{event.node}", event.phase))
+            on_progress(event)
+
+        kwargs["on_start"] = wrapped_start
+        kwargs["on_progress"] = wrapped_progress
+        return original_answer(self, question_id, answer, **kwargs)
+
+    monkeypatch.setattr(AnalysisSession, "begin", spy_begin)
+    monkeypatch.setattr(AnalysisSession, "answer", spy_answer)
+
+    app = new_app()
+    session = generate(app, demo.CLARIFICATION)
+    assert session.phase == Phase.WAITING
+    assert ("intake", "start") in captured
+    assert ("await_answer", "finish") in captured
+    assert session.details.attempts == 0
+
+    app.chat_input[0].set_value("Software engineering, Austin").run()
+    assert session.phase == Phase.COMPLETED
+    assert ("resume:merge_answer", "start") in captured
+    assert ("resume:fetch_page", "start") in captured
+    assert ("resume:validate_brief", "finish") in captured
+    assert not any(item.value == "Researching your hiring request" for item in app.subheader)
+    assert len(app.get("download_button")) == 2

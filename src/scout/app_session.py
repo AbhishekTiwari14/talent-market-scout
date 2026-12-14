@@ -27,6 +27,7 @@ from scout.metrics import inspect_metrics
 from scout.public_live import PublicLiveConfig, PublicLiveDenied, PublicLiveLedger, PublicRunMeter
 from scout.runner import (
     IntakeRunner,
+    ProgressObserver,
     completed_brief,
     local_model,
     read_checkpoint,
@@ -103,6 +104,16 @@ class RunDetails:
         )
 
 
+def _notify_start(on_start: Callable[[], None] | None) -> None:
+    if on_start is None:
+        return
+    try:
+        on_start()
+    except Exception:
+        # UI transition failures must never abort or retry workflow execution.
+        pass
+
+
 @dataclass
 class AnalysisSession:
     db: Path = field(default_factory=lambda: CHECKPOINT_ROOT / f"{uuid4()}.sqlite")
@@ -145,6 +156,8 @@ class AnalysisSession:
         hosted_config: PublicLiveConfig | None = None,
         ledger: PublicLiveLedger | None = None,
         load_hosted_config: Callable[[], PublicLiveConfig | None] | None = None,
+        on_start: Callable[[], None] | None = None,
+        on_progress: ProgressObserver | None = None,
     ) -> None:
         if self.phase != Phase.IDLE:
             return
@@ -182,7 +195,13 @@ class AnalysisSession:
                     self.mode, self.request = LIVE, request
                     self.thread_id = thread_id
                     self.phase = Phase.PROCESSING
-                    self._execute(PUBLIC_POLICY, hosted_config=hosted_config, meter=meter)
+                    _notify_start(on_start)
+                    self._execute(
+                        PUBLIC_POLICY,
+                        hosted_config=hosted_config,
+                        meter=meter,
+                        on_progress=on_progress,
+                    )
             except PublicLiveDenied as error:
                 self.phase = Phase.IDLE if self.phase == Phase.PROCESSING else self.phase
                 self.message = error.user_message
@@ -211,7 +230,8 @@ class AnalysisSession:
             self.message = "Check the provider limits in Settings."
             return
         self.mode, self.request, self.phase = mode, request, Phase.PROCESSING
-        self._execute(policy)
+        _notify_start(on_start)
+        self._execute(policy, on_progress=on_progress)
 
     def answer(
         self,
@@ -221,6 +241,8 @@ class AnalysisSession:
         hosted_config: PublicLiveConfig | None = None,
         ledger: PublicLiveLedger | None = None,
         load_hosted_config: Callable[[], PublicLiveConfig | None] | None = None,
+        on_start: Callable[[], None] | None = None,
+        on_progress: ProgressObserver | None = None,
     ) -> None:
         if (
             self.phase != Phase.WAITING
@@ -263,11 +285,13 @@ class AnalysisSession:
                 with meter.start(new_run=False):
                     self.phase = Phase.PROCESSING
                     self.pending = None
+                    _notify_start(on_start)
                     self._execute(
                         PUBLIC_POLICY,
                         reply,
                         hosted_config=hosted_config,
                         meter=meter,
+                        on_progress=on_progress,
                     )
             except PublicLiveDenied as error:
                 self.phase = Phase.WAITING
@@ -279,7 +303,8 @@ class AnalysisSession:
             return
         self.phase = Phase.PROCESSING
         self.pending = None
-        self._execute(DEFAULT_POLICY, reply)
+        _notify_start(on_start)
+        self._execute(DEFAULT_POLICY, reply, on_progress=on_progress)
 
     def _runner(
         self,
@@ -329,6 +354,7 @@ class AnalysisSession:
         *,
         hosted_config: PublicLiveConfig | None = None,
         meter: PublicRunMeter | None = None,
+        on_progress: ProgressObserver | None = None,
     ) -> None:
         try:
             self.db.parent.mkdir(parents=True, exist_ok=True)
@@ -340,6 +366,7 @@ class AnalysisSession:
                             self.request,
                             workflow=policy,
                             thread_id=thread_id,
+                            on_progress=on_progress,
                         )
                         self._accept(cast(IntakeState, runner.inspect(self.thread_id).values))
                 else:
@@ -365,7 +392,12 @@ class AnalysisSession:
                             hosted_config,
                             meter,
                         ) as runner:
-                            runner.resume(self.thread_id, reply.question_id, reply.answer)
+                            runner.resume(
+                                self.thread_id,
+                                reply.question_id,
+                                reply.answer,
+                                on_progress=on_progress,
+                            )
                             self._accept(cast(IntakeState, runner.inspect(self.thread_id).values))
         except Exception:
             # Provider and database exceptions may carry URLs, payloads or local paths.

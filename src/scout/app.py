@@ -1,18 +1,22 @@
 """Conversation and report workspace. Launch with streamlit run src/scout/app.py."""
 
+import html
 from base64 import b64encode
-from collections.abc import Callable
 from pathlib import Path
+from time import perf_counter
+from typing import Any
 
 import streamlit as st
 
+from scout.app_progress import ResearchProgressState, format_elapsed
 from scout.app_results import show_brief, show_run_details
-from scout.app_session import DEFAULT_POLICY, DEMO, LIVE, AnalysisSession, Phase, live_ready
+from scout.app_session import DEFAULT_POLICY, DEMO, LIVE, AnalysisSession, Mode, Phase, live_ready
 from scout.brief import clean
 from scout.brief_export import markdown_text
 from scout.demo import EXAMPLES
 from scout.graph import LiveWorkflow
 from scout.public_live import PublicLiveConfig, PublicLiveLedger, public_live_config
+from scout.runner import ProgressEvent
 
 UI = Path(__file__).with_name("ui")
 PROMPTS = (
@@ -59,7 +63,46 @@ def _advanced(key: str, active: bool) -> LiveWorkflow:
     return policy
 
 
-def _header(session: AnalysisSession) -> LiveWorkflow:
+def _render_research_status(slot: Any, state: ResearchProgressState) -> None:
+    label = html.escape(state.label, quote=True)
+    detail = html.escape(state.detail, quote=True)
+    elapsed = html.escape(f"Elapsed {format_elapsed(state.elapsed_seconds)}", quote=True)
+    indicator_class = (
+        "scout-indicator scout-indicator-paused" if state.failed else "scout-indicator"
+    )
+    with slot.container():
+        st.html(
+            f"""
+            <div class="scout-research-status" role="status" aria-live="polite" aria-atomic="true">
+              <div class="scout-status-row">
+                <span class="{indicator_class}" aria-hidden="true"></span>
+                <span class="scout-status-text">{label}</span>
+              </div>
+              <div class="scout-status-meta">
+                <span>{detail}</span>
+                <span class="scout-elapsed">{elapsed}</span>
+              </div>
+              <div class="scout-progress-track" aria-hidden="true">
+                <div class="scout-progress-bar"></div>
+              </div>
+            </div>
+            """
+        )
+        if state.activity:
+            with st.expander("Research activity", expanded=False):
+                for entry in state.activity:
+                    st.caption(markdown_text(entry))
+
+
+def _render_research_card(state: ResearchProgressState) -> Any:
+    with st.container(key="researching"):
+        st.subheader("Researching your hiring request", anchor=False)
+        slot = st.empty()
+        _render_research_status(slot, state)
+        return slot
+
+
+def _header(session: AnalysisSession) -> tuple[LiveWorkflow, Any]:
     recent: list[AnalysisSession] = st.session_state.setdefault("recent", [])
     if session.brief and all(item.thread_id != session.thread_id for item in recent):
         recent.insert(0, session)
@@ -67,29 +110,44 @@ def _header(session: AnalysisSession) -> LiveWorkflow:
     policy = DEFAULT_POLICY.copy()
     with st.container(key="topbar", horizontal=True, vertical_alignment="center", gap="small"):
         st.title("Talent Market Scout", anchor=False)
-        if session.phase == Phase.IDLE or session.brief:
-            with st.popover("History", icon=":material/history:", key=f"history-{session.form_id}"):
-                st.subheader("Recent briefs", anchor=False)
-                st.caption("Up to five finished briefs from this tab. Refreshing clears this list.")
-                if not recent:
-                    st.write("Your first brief will appear here.")
-                for item in recent:
-                    assert item.brief is not None
-                    market = item.brief
-                    label = f"{market.role} · {market.location or market.country}"
-                    if st.button(markdown_text(label), key=f"open-{item.form_id}", width="stretch"):
-                        st.session_state.analysis = item
+        with st.container(key="topbar-nav", width="content"):
+            nav_slot = st.empty()
+            if session.phase != Phase.PROCESSING:
+                with nav_slot.container(horizontal=True, vertical_alignment="center", gap="small"):
+                    if session.phase == Phase.IDLE or session.brief:
+                        with st.popover(
+                            "History", icon=":material/history:", key=f"history-{session.form_id}"
+                        ):
+                            st.subheader("Recent briefs", anchor=False)
+                            st.caption(
+                                "Up to five finished briefs from this tab. "
+                                "Refreshing clears this list."
+                            )
+                            if not recent:
+                                st.write("Your first brief will appear here.")
+                            for item in recent:
+                                assert item.brief is not None
+                                market = item.brief
+                                label = f"{market.role} · {market.location or market.country}"
+                                if st.button(
+                                    markdown_text(label),
+                                    key=f"open-{item.form_id}",
+                                    width="stretch",
+                                ):
+                                    st.session_state.analysis = item
+                                    st.rerun()
+                                st.caption(
+                                    f"{item.mode} · {market.run_notes.counts.relevant} matching ads"
+                                )
+                    if session.phase == Phase.IDLE and not session.public:
+                        policy = _advanced(
+                            session.form_id,
+                            st.session_state.get(f"mode-{session.form_id}", session.mode) == LIVE,
+                        )
+                    elif st.button("New analysis", icon=":material/add:"):
+                        st.session_state.analysis = session.fresh()
                         st.rerun()
-                    st.caption(f"{item.mode} · {market.run_notes.counts.relevant} matching ads")
-        if session.phase == Phase.IDLE and not session.public:
-            policy = _advanced(
-                session.form_id,
-                st.session_state.get(f"mode-{session.form_id}", session.mode) == LIVE,
-            )
-        elif st.button("New analysis", icon=":material/add:"):
-            st.session_state.analysis = session.fresh()
-            st.rerun()
-    return policy
+    return policy, nav_slot
 
 
 def _clear_warning() -> None:
@@ -122,9 +180,7 @@ def _landing(
     *,
     public_config: PublicLiveConfig | None = None,
     public_ledger: PublicLiveLedger | None = None,
-    load_public_config: Callable[[], PublicLiveConfig | None] | None = None,
-) -> None:
-    progress = st.empty()
+) -> tuple[str | None, Mode]:
     with st.container(key="welcome"):
         st.html('<div class="scout-orbit" aria-hidden="true"></div>')
         st.header("Who are you hiring for?", anchor=False)
@@ -194,20 +250,7 @@ def _landing(
                 "https://github.com/AbhishekTiwari14/talent-market-scout/blob/main/samples/ambiguous/brief.md",
                 width="content",
             )
-    if request is not None:
-        with progress.container(), st.spinner("Researching your hiring request…", show_time=True):
-            if session.public:
-                session.begin(
-                    request,
-                    mode,
-                    policy,
-                    hosted_config=public_config,
-                    ledger=public_ledger,
-                    load_hosted_config=load_public_config,
-                )
-            else:
-                session.begin(request, mode, policy)
-        st.rerun()
+    return request, mode
 
 
 def _message(text: str, turn: int) -> None:
@@ -231,8 +274,7 @@ def _clarify(
     *,
     public_config: PublicLiveConfig | None = None,
     public_ledger: PublicLiveLedger | None = None,
-    load_public_config: Callable[[], PublicLiveConfig | None] | None = None,
-) -> None:
+) -> tuple[str, str | None]:
     assert session.pending is not None
     question_id = session.pending["question_id"]
     key = f"answer-{session.form_id}-{session.clarification_round}"
@@ -259,16 +301,7 @@ def _clarify(
             on_click=_switch_to_demo,
             icon=":material/science:",
         )
-    if answer is not None:
-        with st.spinner("Continuing the analysis…", show_time=True):
-            session.answer(
-                question_id,
-                answer,
-                hosted_config=public_config,
-                ledger=public_ledger,
-                load_hosted_config=load_public_config,
-            )
-        st.rerun()
+    return question_id, answer
 
 
 def main(*, public: bool = False) -> None:
@@ -308,16 +341,62 @@ def main(*, public: bool = False) -> None:
         if not _public_live_available(public_config, public_ledger):
             if session.phase == Phase.IDLE:
                 session.mode = DEMO
-    policy = _header(session)
+    policy, nav_slot = _header(session)
     if session.phase == Phase.IDLE:
-        with st.container(key="home"):
-            _landing(
+        home_slot = st.empty()
+        workspace_slot = st.empty()
+        with home_slot.container(), st.container(key="home"):
+            request, mode = _landing(
                 session,
                 policy,
                 public_config=public_config,
                 public_ledger=public_ledger,
-                load_public_config=load_public_config,
             )
+        if request is not None:
+            progress_state = ResearchProgressState()
+            started = perf_counter()
+            status_slot_ref: list[Any] = []
+
+            def on_start() -> None:
+                nav_slot.empty()
+                home_slot.empty()
+                with workspace_slot.container(), st.container(key="conversation"):
+                    with st.container(key="mode"):
+                        if session.mode == DEMO:
+                            st.info("Synthetic demo · Fictional postings and employers")
+                        else:
+                            st.caption(
+                                "Live market research · bounded public sample · "
+                                "current job postings"
+                            )
+                    _message(session.request, 0)
+                    status_slot_ref.append(_render_research_card(progress_state))
+
+            def on_progress(event: ProgressEvent) -> None:
+                progress_state.apply(event, elapsed_seconds=round(perf_counter() - started))
+                if status_slot_ref:
+                    _render_research_status(status_slot_ref[0], progress_state)
+
+            if session.public:
+                session.begin(
+                    request,
+                    mode,
+                    policy,
+                    hosted_config=public_config,
+                    ledger=public_ledger,
+                    load_hosted_config=load_public_config,
+                    on_start=on_start,
+                    on_progress=on_progress,
+                )
+            else:
+                session.begin(
+                    request,
+                    mode,
+                    policy,
+                    on_start=on_start,
+                    on_progress=on_progress,
+                )
+            st.rerun()
         return
     with st.container(key="conversation"):
         with st.container(key="mode"):
@@ -327,16 +406,51 @@ def main(*, public: bool = False) -> None:
                 st.caption("Live market research · bounded public sample · current job postings")
         _thread(session)
         if session.phase == Phase.WAITING:
-            _clarify(
-                session,
-                public_config=public_config,
-                public_ledger=public_ledger,
-                load_public_config=load_public_config,
-            )
-        elif session.brief:
+            clarify_slot = st.empty()
+            resume_slot = st.empty()
+            details_slot = st.empty()
+            with clarify_slot.container():
+                question_id, answer = _clarify(
+                    session,
+                    public_config=public_config,
+                    public_ledger=public_ledger,
+                )
+            with details_slot.container():
+                show_run_details(session)
+            if answer is not None:
+                progress_state = ResearchProgressState(label="Reviewing your clarification…")
+                started = perf_counter()
+                status_slot_ref = []
+                turn_index = len(session.dialogue) + 1
+
+                def on_resume_start() -> None:
+                    nav_slot.empty()
+                    clarify_slot.empty()
+                    details_slot.empty()
+                    with resume_slot.container():
+                        _message(answer.strip(), turn_index)
+                        status_slot_ref.append(_render_research_card(progress_state))
+
+                def on_resume_progress(event: ProgressEvent) -> None:
+                    progress_state.apply(event, elapsed_seconds=round(perf_counter() - started))
+                    if status_slot_ref:
+                        _render_research_status(status_slot_ref[0], progress_state)
+
+                session.answer(
+                    question_id,
+                    answer,
+                    hosted_config=public_config,
+                    ledger=public_ledger,
+                    load_hosted_config=load_public_config,
+                    on_start=on_resume_start,
+                    on_progress=on_resume_progress,
+                )
+                st.rerun()
+            return
+        if session.brief:
             show_brief(session, session.brief)
         elif session.phase == Phase.PROCESSING:
-            st.info("Analysis is in progress.")
+            _render_research_card(ResearchProgressState())
         else:
             st.header(
                 "More information needed"

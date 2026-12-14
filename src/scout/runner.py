@@ -10,10 +10,11 @@ import sqlite3
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
-from typing import cast
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -40,6 +41,239 @@ from scout.public_live import PublicLiveDenied, PublicRunMeter
 from scout.search import SearchDependencies, SearchLimits
 from scout.settings import Settings, SettingsError, model_names, runtime_values
 from scout.writer import OFFLINE_WRITER, Writer, configured_writer
+
+
+@dataclass(frozen=True)
+class ProgressEvent:
+    """Sanitized workflow progress emitted synchronously on the runner thread."""
+
+    node: str
+    phase: Literal["start", "finish"]
+    task_id: str
+    failed: bool = False
+    interrupted: bool = False
+    search_round: int | None = None
+    fetched_count: int | None = None
+    unique_added: int | None = None
+    unique_total: int | None = None
+    relevant_total: int | None = None
+    failed_total: int | None = None
+    batch_index: int | None = None
+    batch_total: int | None = None
+    batch_size: int | None = None
+    completed_batches: int | None = None
+
+
+ProgressObserver = Callable[[ProgressEvent], None]
+
+
+class _ProgressTracker:
+    """Translate LangGraph task stream events into sanitized, count-accurate progress."""
+
+    def __init__(self) -> None:
+        self.search_round = 1
+        self.unique_total: int | None = None
+        self.relevant_total: int | None = None
+        self.failed_total: int | None = None
+        self.batch_total = 0
+        self.completed_batches = 0
+        self.batch_next_index = 0
+        self.batch_indices: dict[str, int] = {}
+        self.batch_sizes: dict[str, int] = {}
+
+    def consume(self, raw_event: object) -> ProgressEvent | None:
+        if not isinstance(raw_event, dict):
+            return None
+        node = raw_event.get("name")
+        task_id = raw_event.get("id")
+        if not isinstance(node, str) or not isinstance(task_id, str):
+            return None
+        if "input" in raw_event and "result" not in raw_event:
+            return self._on_start(node, task_id, raw_event.get("input"))
+        if "result" in raw_event or "error" in raw_event:
+            return self._on_finish(
+                node,
+                task_id,
+                raw_event.get("result"),
+                raw_event.get("error"),
+                raw_event.get("interrupts"),
+            )
+        return None
+
+    def _on_start(self, node: str, task_id: str, input_data: object) -> ProgressEvent | None:
+        if node == "await_answer":
+            return None
+        if node == "analyse_batch":
+            self.batch_next_index += 1
+            self.batch_indices[task_id] = self.batch_next_index
+            postings = input_data.get("postings") if isinstance(input_data, dict) else None
+            batch_size = len(postings) if isinstance(postings, list) else None
+            if batch_size is not None:
+                self.batch_sizes[task_id] = batch_size
+            return ProgressEvent(
+                node=node,
+                phase="start",
+                task_id=task_id,
+                search_round=self.search_round,
+                unique_total=self.unique_total,
+                relevant_total=self.relevant_total,
+                batch_index=self.batch_next_index,
+                batch_total=self.batch_total or None,
+                batch_size=batch_size,
+                completed_batches=self.completed_batches,
+            )
+        return ProgressEvent(
+            node=node,
+            phase="start",
+            task_id=task_id,
+            search_round=self.search_round
+            if node in {"choose_tool", "fetch_page", "next_page", "broaden"}
+            else None,
+            unique_total=self.unique_total,
+            relevant_total=self.relevant_total,
+        )
+
+    def _on_finish(
+        self,
+        node: str,
+        task_id: str,
+        result: object,
+        error: object,
+        interrupts: object,
+    ) -> ProgressEvent | None:
+        data = result if isinstance(result, dict) else {}
+        failed = error is not None
+        if node == "await_answer":
+            if interrupts:
+                return ProgressEvent(node=node, phase="finish", task_id=task_id, interrupted=True)
+            return None
+        if node in {"intake", "merge_answer"} and data.get("status") == "failed":
+            failed = True
+        elif node in {"prepare_search", "choose_tool"} and data.get("termination"):
+            failed = True
+        elif node == "fetch_page":
+            pages = self._pages(data)
+            last = pages[-1] if pages else {}
+            raw = last.get("raw")
+            outcome = last.get("outcome")
+            fetched = raw if isinstance(raw, int) else None
+            if data.get("termination") or (outcome is not None and outcome != "success"):
+                failed = True
+            return ProgressEvent(
+                node=node,
+                phase="finish",
+                task_id=task_id,
+                failed=failed,
+                search_round=self.search_round,
+                fetched_count=fetched,
+                unique_total=self.unique_total,
+                relevant_total=self.relevant_total,
+            )
+        elif node == "deduplicate":
+            postings = data.get("postings")
+            if isinstance(postings, dict):
+                self.unique_total = len(postings)
+            pages = self._pages(data)
+            last = pages[-1] if pages else {}
+            added = last.get("unique_added")
+            return ProgressEvent(
+                node=node,
+                phase="finish",
+                task_id=task_id,
+                failed=failed,
+                unique_added=added if isinstance(added, int) else None,
+                unique_total=self.unique_total,
+                relevant_total=self.relevant_total,
+            )
+        elif node == "prepare_analysis":
+            batches = data.get("analysis_batches")
+            self.batch_total = len(batches) if isinstance(batches, list) else 0
+            self.completed_batches = 0
+            self.batch_next_index = 0
+            self.batch_indices.clear()
+            self.batch_sizes.clear()
+            return ProgressEvent(
+                node=node,
+                phase="finish",
+                task_id=task_id,
+                failed=failed,
+                search_round=self.search_round,
+                batch_total=self.batch_total,
+                unique_total=self.unique_total,
+                relevant_total=self.relevant_total,
+            )
+        elif node == "analyse_batch":
+            self.completed_batches += 1
+            rows = data.get("analysis_rows")
+            if (
+                isinstance(rows, dict)
+                and rows
+                and all(
+                    isinstance(row, dict) and row.get("status") == "failed" for row in rows.values()
+                )
+            ):
+                failed = True
+            return ProgressEvent(
+                node=node,
+                phase="finish",
+                task_id=task_id,
+                failed=failed,
+                search_round=self.search_round,
+                batch_index=self.batch_indices.get(task_id),
+                batch_total=self.batch_total or None,
+                batch_size=self.batch_sizes.get(task_id),
+                completed_batches=self.completed_batches,
+                unique_total=self.unique_total,
+                relevant_total=self.relevant_total,
+            )
+        elif node == "validate_analysis":
+            summary = data.get("analysis_summary")
+            if isinstance(summary, dict):
+                relevant = summary.get("relevant")
+                failed_count = summary.get("failed")
+                analysed = summary.get("analysed")
+                unique = summary.get("unique")
+                if isinstance(relevant, int):
+                    self.relevant_total = relevant
+                if isinstance(failed_count, int):
+                    self.failed_total = failed_count
+                if isinstance(unique, int) and unique > 0 and analysed == 0:
+                    failed = True
+        elif node == "broaden" and not failed:
+            self.search_round += 1
+        elif node == "summarize_search":
+            summary = data.get("summary")
+            if isinstance(summary, dict) and summary.get("outcome") == "unavailable":
+                failed = True
+        elif node == "generate_brief" and data.get("brief_error"):
+            failed = True
+        elif node == "validate_brief" and not data.get("brief"):
+            failed = True
+        return ProgressEvent(
+            node=node,
+            phase="finish",
+            task_id=task_id,
+            failed=failed,
+            search_round=self.search_round
+            if node in {"choose_tool", "next_page", "broaden"}
+            else None,
+            unique_total=self.unique_total,
+            relevant_total=self.relevant_total,
+            failed_total=self.failed_total,
+        )
+
+    @staticmethod
+    def _pages(data: dict[str, Any]) -> list[dict[str, Any]]:
+        history = data.get("search_history")
+        if not isinstance(history, list) or not history:
+            return []
+        last_round = history[-1]
+        if not isinstance(last_round, dict):
+            return []
+        pages = last_round.get("pages")
+        if not isinstance(pages, list):
+            return []
+        return [page for page in pages if isinstance(page, dict)]
 
 
 class IntakeRunner:
@@ -72,12 +306,34 @@ class IntakeRunner:
         config["max_concurrency"] = self._search_concurrency
         return config
 
+    def _run_graph(
+        self,
+        payload: IntakeState | Command[Any],
+        thread_id: str,
+        on_progress: ProgressObserver | None = None,
+    ) -> None:
+        config = self._execution_config(thread_id)
+        with tracing_context(enabled=False):
+            if on_progress is None:
+                self.graph.invoke(payload, config)
+                return
+            tracker = _ProgressTracker()
+            for raw_event in self.graph.stream(payload, config, stream_mode="tasks"):
+                progress = tracker.consume(raw_event)
+                if progress is not None:
+                    try:
+                        on_progress(progress)
+                    except Exception:
+                        # Observer/UI errors must never abort or retry graph execution.
+                        pass
+
     def start(
         self,
         request: str,
         *,
         workflow: LiveWorkflow | None = None,
         thread_id: str | None = None,
+        on_progress: ProgressObserver | None = None,
     ) -> str:
         request = request.strip()
         if not request or len(request) > 4000:
@@ -94,8 +350,7 @@ class IntakeRunner:
             if not self._search_enabled:
                 raise IntakeError("Live search access was not configured")
             initial.update({"live_workflow": workflow, "brief_requested": True})
-        with tracing_context(enabled=False):
-            self.graph.invoke(initial, self._execution_config(thread_id))
+        self._run_graph(initial, thread_id, on_progress=on_progress)
         return thread_id
 
     def inspect(self, thread_id: str) -> StateSnapshot:
@@ -104,7 +359,14 @@ class IntakeRunner:
             raise IntakeError("Unknown thread ID")
         return snapshot
 
-    def resume(self, thread_id: str, question_id: str, answer: str) -> None:
+    def resume(
+        self,
+        thread_id: str,
+        question_id: str,
+        answer: str,
+        *,
+        on_progress: ProgressObserver | None = None,
+    ) -> None:
         try:
             reply = Clarification(question_id=question_id, answer=answer)
         except ValidationError:
@@ -120,13 +382,18 @@ class IntakeRunner:
                 raise IntakeError("Stale or wrong-thread question ID")
             if snapshot.values.get("live_workflow") and not self._search_enabled:
                 raise IntakeError("Resume this workflow with live search access")
-            with tracing_context(enabled=False):
-                self.graph.invoke(
-                    Command(resume={snapshot.interrupts[0].id: reply.model_dump(mode="json")}),
-                    self._execution_config(thread_id),
-                )
+            self._run_graph(
+                Command(resume={snapshot.interrupts[0].id: reply.model_dump(mode="json")}),
+                thread_id,
+                on_progress=on_progress,
+            )
 
-    def search(self, thread_id: str) -> None:
+    def search(
+        self,
+        thread_id: str,
+        *,
+        on_progress: ProgressObserver | None = None,
+    ) -> None:
         with self._lock:
             snapshot = self.inspect(thread_id)
             if snapshot.values.get("summary"):
@@ -137,8 +404,7 @@ class IntakeRunner:
                 raise IntakeError("Complete clarification before starting a search")
             if not self._search_enabled:
                 raise IntakeError("Live search access was not configured")
-            with tracing_context(enabled=False):
-                self.graph.invoke({"search_requested": True}, self._execution_config(thread_id))
+            self._run_graph({"search_requested": True}, thread_id, on_progress=on_progress)
 
     def brief(self, thread_id: str) -> MarketBrief:
         snapshot = self.inspect(thread_id)

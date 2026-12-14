@@ -331,6 +331,7 @@ def test_hosted_live_denied_begin_keeps_idle_and_busy_resume_preserves_pending(
     monkeypatch.setattr(app_session, "workflow_runner", workflow)
 
     # Active visitor holds the single execution slot -> second visitor begin is denied cleanly.
+    started_calls = 0
     ledger.acquire("other-visitor", "other-run", new_run=True)
     session = AnalysisSession(public=True)
     session.begin(
@@ -340,7 +341,9 @@ def test_hosted_live_denied_begin_keeps_idle_and_busy_resume_preserves_pending(
         hosted_config=config,
         ledger=ledger,
         load_hosted_config=lambda: config,
+        on_start=lambda: (_ for _ in ()).throw(AssertionError("Denied run must not start UI")),
     )
+    assert started_calls == 0
     assert session.phase == Phase.IDLE
     assert session.thread_id is None
     assert "Another Live request is running" in session.message
